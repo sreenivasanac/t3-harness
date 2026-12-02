@@ -84,7 +84,7 @@ The harness presets name models that exist on the author's machine (`claude-opus
 
 ## Preparing a project
 
-Build, review and test each run in a fresh git worktree. A new worktree has no installed dependencies and none of the files git ignores, such as `.env`. The simplest fix covers every project at once. `install.sh` puts a script at `~/.t3/harness/worktree-setup.sh` that installs dependencies wherever it finds a lockfile (pnpm, npm, yarn, bun or uv), and copies no ignored files. In T3 Code, open Settings → Projects → Actions with "All projects" selected, add an action whose command is `"$HOME/.t3/harness/worktree-setup.sh"`, and set it to run when a worktree is created. The worktrees this workflow creates get it in both Auto and Full access.
+Build, review and test each run in a fresh git worktree. A new worktree has no installed dependencies and none of the files git ignores, such as `.env`. The simplest fix covers every project at once. `install.sh` puts a script at `~/.t3/harness/worktree-setup.sh` that installs dependencies wherever it finds a lockfile up to three folders deep (pnpm, npm, yarn, bun or uv), and copies no ignored files. With `T3CODE_HOME` set, the script is under that folder instead; use its real path below. In T3 Code, open Settings → Projects → Actions with "All projects" selected, add an action whose command is `"$HOME/.t3/harness/worktree-setup.sh"`, and set it to run when a worktree is created. The worktrees this workflow creates get it in both Auto and Full access.
 
 For one project, or to copy `.env` as well, give the project a `t3.json` instead. This one is for a pnpm project; use your project's own install command:
 
