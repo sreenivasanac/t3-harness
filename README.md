@@ -84,9 +84,9 @@ The harness presets name models that exist on the author's machine (`claude-opus
 
 ## Preparing a project
 
-Build, review and test each run in a fresh git worktree. A new worktree has no installed dependencies and none of the files git ignores, such as `.env`. The simplest fix covers every project at once. `install.sh` puts a script at `~/.t3/harness/worktree-setup.sh` that installs dependencies wherever it finds a lockfile up to three folders deep (pnpm, npm, yarn, bun or uv), and copies no ignored files. With `T3CODE_HOME` set, the script is under that folder instead; use its real path below. In T3 Code, open Settings → Projects → Actions with "All projects" selected, add an action whose command is `"$HOME/.t3/harness/worktree-setup.sh"`, and set it to run when a worktree is created. The worktrees this workflow creates get it in both Auto and Full access.
+Build, review and test each run in a fresh git worktree. A new worktree has no installed dependencies and none of the files git ignores, such as `.env`. The simplest fix covers every project at once. `install.sh` puts a script at `~/.t3/harness/worktree-setup.sh` that prepares a worktree in two steps. It copies the files git ignores from the main checkout (`.env`, local config, keys), skipping dependency, build and cache folders and anything over 5 MB. Then it installs dependencies wherever it finds a lockfile up to three folders deep (pnpm, npm, yarn, bun or uv). Agents working in the worktree can read the copied files; put `COPY_IGNORED=0` in front of the command to leave them out. With `T3CODE_HOME` set, the script is under that folder instead; use its real path below. In T3 Code, open Settings → Projects → Actions with "All projects" selected, add an action whose command is `"$HOME/.t3/harness/worktree-setup.sh"`, and set it to run when a worktree is created. The worktrees this workflow creates get it in both Auto and Full access.
 
-For one project, or to copy `.env` as well, give the project a `t3.json` instead. This one is for a pnpm project; use your project's own install command:
+For one project only, give the project a `t3.json` instead. This one is for a pnpm project; use your project's own install command:
 
 ```json
 {
@@ -112,7 +112,7 @@ T3 Code skips setup scripts for a worktree that an agent starts by itself below 
 workflow/harness.ts      the T3 Code workflow
 harness/harnesses/       full.json, quick.json
 harness/prompts/         one Markdown prompt per step; common.md is prepended to each
-harness/worktree-setup.sh  installs dependencies in a new worktree
+harness/worktree-setup.sh  copies ignored files and installs dependencies in a new worktree
 console/server.mjs       the Console's server (Node, no dependencies)
 console/public/          the page: index.html, app.css, app.js, shared.mjs
 console/test.mjs         checks for the shared logic
@@ -142,6 +142,7 @@ Nothing is deployed. The workflow runs inside your T3 Code server, and the Conso
 - It serves files only from projects' `.t3/harness/runs/` folders, and serves mockups with a sandbox policy so agent-written HTML cannot call the Console.
 - Every question card links to the Console at `http://127.0.0.1:4317`; the link only works on the machine running it.
 - Access needs the token in `~/.t3/harness/console-token` (set as a cookie on first open). Requests with another `Host` or `Origin` are refused.
+- The worktree setup script copies git-ignored files, which can include secrets, from a project's main checkout into its worktrees on the same machine. Nothing is sent anywhere, and git ignores the copies too.
 - Plannotator is started with sharing, telemetry, its web reader and its AI helper switched off.
 - The agents themselves send your code to whichever model providers you chose in T3 Code.
 
