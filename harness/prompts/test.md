@@ -8,4 +8,10 @@ Test branch `{{branch}}` the way its user will get it. You are in a fresh worktr
 4. Run the project's test suite.
 5. Do not change code. Do not run paid checks the plan marked as paid; list them as not run.
 
-Write `{{artifacts}}/test-{{round}}/report.md` starting with `OVERALL STATUS: PASSED | PARTIAL | FAILED | BLOCKED`. Return the status, the report path, the failures (what you did, what you expected, what happened, screenshot path) and what you could not test (BLOCKED means you could not test the main flow at all, with the reason).
+FAILED means the code is wrong. When the setup is what stopped you (the app will not start for a reason outside this branch, a login, a missing key), the status is PARTIAL or BLOCKED, not FAILED.
+
+If only the owner can unblock you (which account to use, what the expected behaviour is, whether a paid check may run), return it in `question`: the question, a `why` line saying what you could not verify and what you tried, and 2 to 4 options with one recommended. For a missing secret use the request_secret card instead; never ask for a secret's value in a question. Otherwise return `question` as null.
+
+A problem you find that this branch did not cause and the task does not cover goes in `outOfScope` (what it is, where, why it matters), not in the failures.
+
+Write `{{artifacts}}/test-{{round}}/report.md` starting with `OVERALL STATUS: PASSED | PARTIAL | FAILED | BLOCKED`. Return the status, the report path, the failures (what you did, what you expected, what happened, screenshot path), what you could not test (BLOCKED means you could not test the main flow at all, with the reason), `question` and `outOfScope`.

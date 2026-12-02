@@ -7,7 +7,9 @@
     "simplify": false,
     "coderabbit": false,
     "pr": false,
-    "clarify": false
+    "clarify": false,
+    "planCheck": false,
+    "memory": false
   },
   "limits": {
     "planVersions": 1,

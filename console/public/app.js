@@ -88,6 +88,16 @@ function questionEl(q, refresh) {
       h("figcaption", {}, o.label, o.recommended ? h("span", { class: "muted" }, "  recommended") : null, "  ", h("a", { class: "caption", href: fileUrl(o.link), target: "_blank", rel: "noopener" }, "open full size")),
       h("iframe", { src: fileUrl(o.link), title: o.label, sandbox: "allow-scripts", loading: "lazy" })))));
   }
+  if (r.kind === "pr" && d.risk) {
+    extras.push(
+      h("p", {}, h("strong", {}, `Risk ${d.risk.score}/10 · ${d.risk.level} · ${d.risk.verdict}`)),
+      d.risk.summary ? h("p", {}, d.risk.summary) : null,
+      d.risk.concerns?.length ? h("ul", {}, d.risk.concerns.map((c) => h("li", {}, c))) : null,
+      h("div", { class: "row" },
+        d.description ? h("a", { href: fileUrl(d.description), target: "_blank", rel: "noopener" }, "Pull request description") : null,
+        d.test ? h("a", { href: fileUrl(d.test), target: "_blank", rel: "noopener" }, "Test report") : null));
+  }
+  if (r.kind === "scope" && d.file) extras.push(h("p", { class: "caption mono" }, d.file));
   if (r.kind === "approval") {
     const reviewError = h("p", { class: "error", role: "alert" });
     const reviewLine = h("p", {});
@@ -173,6 +183,16 @@ async function viewNew() {
   const harness = h("select", {}), branch = h("select", {}), thread = h("select", {});
   const task = h("textarea", { rows: 6, required: true, placeholder: "What should be built or changed? Requirements, constraints, anything the agents should know." });
   const note = h("p", { class: "caption" });
+  const autopilot = h("input", { type: "checkbox" });
+  const followUps = h("div", {});
+  // Findings earlier runs saved for later: one click turns one into this run's task.
+  const drawFollowUps = (items) => fill(followUps, items.length ? [
+    h("h2", {}, "Saved follow-ups"),
+    h("ul", { class: "list" }, items.map((it) => h("li", {},
+      h("p", {}, it.summary), h("p", { class: "caption" }, [it.why, it.file, it.date].filter(Boolean).join(" · ")),
+      h("div", { class: "row" },
+        h("button", { type: "button", onclick: () => { task.value = `${it.summary}${it.file ? ` (${it.file})` : ""}\n\nWhy: ${it.why}`; task.focus(); } }, "Use as task"),
+        h("button", { type: "button", class: "quiet", onclick: async () => { try { drawFollowUps((await api("POST", "/api/followups/remove", { project: current(), id: it.id })).items); } catch (e) { toast(e.message); } } }, "Remove")))))] : []);
   const start = h("button", { class: "primary", type: "submit" }, "Start run");
   const current = () => (picker.value === "" ? path.value.trim() : picker.value);
   const load = async () => {
@@ -184,6 +204,8 @@ async function viewNew() {
       fill(branch, ...options(p.branches.map((b) => [b, b === p.current ? `${b} (checked out)` : b]), p.current));
       fill(thread, ...options([["", "A new thread"], ...p.threads.map((t) => [t.id, t.title])], ""));
       note.textContent = p.isGit ? "" : "This folder is not a git repository yet: the build step needs one (git init and a first commit).";
+      autopilot.checked = !!p.effective?.autopilot;
+      drawFollowUps((await api("GET", `/api/followups?project=${encodeURIComponent(current())}`)).items);
     } catch (e) { error.textContent = e.message; }
   };
   const picker = projectSelect(app.projects[0]?.path ?? "", (v) => { path.hidden = v !== ""; load(); }, [["", "Another folder…"]]);
@@ -191,7 +213,7 @@ async function viewNew() {
   if (!app.projects.length) path.hidden = false;
   fill(main, h("h1", {}, "New run"), h("p", { class: "lede" }, "Starts the harness on one project. Questions it asks appear under Needs you."),
     h("form", { onsubmit: (e) => { e.preventDefault(); busy(start, error, async () => {
-      await api("POST", "/api/start", { project: current(), task: task.value, harness: harness.value, baseRef: branch.value || undefined, thread: thread.value || undefined });
+      await api("POST", "/api/start", { project: current(), task: task.value, harness: harness.value, baseRef: branch.value || undefined, thread: thread.value || undefined, autopilot: autopilot.checked || undefined });
       toast("Run started"); location.hash = "#runs";
     }); } },
       h("label", { class: "field" }, h("span", {}, "Project"), h("div", { class: "row" }, picker, path)), note,
@@ -200,7 +222,8 @@ async function viewNew() {
         h("label", { class: "field" }, h("span", {}, "Harness"), harness),
         h("label", { class: "field" }, h("span", {}, "Branch to build from"), branch),
         h("label", { class: "field" }, h("span", {}, "Explore in"), thread)),
-      h("div", { class: "row actions" }, start), error));
+      h("label", { class: "row", style: "margin-top:16px" }, autopilot, "Autopilot: answer each question with the recommended option and approve the plan without asking. The pull-request question still waits for you."),
+      h("div", { class: "row actions" }, start), error), followUps);
   await load();
 }
 
@@ -215,12 +238,18 @@ async function viewHarness() {
   const optionValue = (role, id) => (role.options ?? []).find((o) => o.id === id)?.value ?? "";
   const setOption = (role, id, value) => { role.options = [...(role.options ?? []).filter((o) => o.id !== id), ...(value ? [{ id, value }] : [])]; };
 
+  // Harness files written before a setting existed: show the value the workflow would use.
+  const fillDefaults = () => {
+    cfg.runtimeModes ??= {}; cfg.stages ??= {}; cfg.limits ??= {};
+    cfg.roles.planReview ??= structuredClone(cfg.roles.review);
+    cfg.limits.testQuestions ??= 2;
+  };
   const draw = () => {
-    const rows = C.ROLES.map((r) => {
+    const rows = [...C.ROLES, ...C.OPTIONAL_ROLES].map((r) => {
       const role = cfg.roles[r], p = provider(role.instanceId), m = model(role);
       const known = p?.models.some((x) => x.slug === role.model);
       return h("tr", {},
-        h("td", {}, h("strong", {}, r)),
+        h("td", {}, h("strong", {}, ROLE_LABELS[r] ?? r)),
         h("td", {}, h("select", { "aria-label": `${r} provider`, onchange: (e) => { const np = provider(e.target.value); cfg.roles[r] = { instanceId: np.instanceId, model: np.models[0]?.slug ?? "", options: [] }; draw(); } },
           options([...(p ? [] : [[role.instanceId, `${role.instanceId} (not available)`]]), ...app.providers.map((x) => [x.instanceId, x.name])], role.instanceId))),
         h("td", {}, h("select", { "aria-label": `${r} model`, onchange: (e) => { role.model = e.target.value; const ids = (model(role)?.options ?? []).map((o) => o.id); role.options = (role.options ?? []).filter((o) => ids.includes(o.id)); draw(); } },
@@ -246,6 +275,9 @@ async function viewHarness() {
       h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["Step", "Provider", "Model", "Options", "Permission mode"].map((t) => h("th", {}, t)))), h("tbody", {}, rows))),
       h("h2", {}, "Stages"),
       h("div", { class: "row wide" }, C.STAGES.map((s) => h("label", { class: "row" }, h("input", { type: "checkbox", checked: !!cfg.stages?.[s], onchange: (e) => (cfg.stages[s] = e.target.checked) }), STAGE_LABELS[s] ?? s))),
+      h("h2", {}, "Autopilot"),
+      h("label", { class: "row" }, h("input", { type: "checkbox", checked: !!cfg.autopilot, onchange: (e) => (cfg.autopilot = e.target.checked) }),
+        "Answer each question with the recommended option and approve the plan without asking. The pull-request question still waits for you."),
       h("h2", {}, "Loop limits"),
       h("div", { class: "row wide" }, C.LIMITS.map((l) => h("label", { class: "row" }, LIMIT_LABELS[l] ?? l, h("input", { type: "number", min: 1, max: 20, value: cfg.limits?.[l] ?? 1, onchange: (e) => (cfg.limits[l] = Number(e.target.value)) })))),
       h("div", { class: "row actions" }, save, saveAs, copy), error);
@@ -255,7 +287,7 @@ async function viewHarness() {
     try {
       if (scope.kind === "harness") { const d = await api("GET", `/api/harness?name=${scope.name}`); cfg = d.effective; meta = d; }
       else { const d = await api("GET", `/api/project?path=${encodeURIComponent(scope.path)}`); cfg = d.effective; meta = {}; scope.harness = d.harness; }
-      cfg.runtimeModes ??= {}; cfg.stages ??= {}; cfg.limits ??= {};
+      fillDefaults();
       drawScope(); draw();
     } catch (e) { fill(editor, h("p", { class: "error" }, e.message)); }
   };
@@ -264,12 +296,13 @@ async function viewHarness() {
     h("select", { "aria-label": "What to edit", onchange: (e) => { const v = e.target.value; scope = v.startsWith("h:") ? { kind: "harness", name: v.slice(2) } : { kind: "project", path: v.slice(2) }; load(); } },
       h("optgroup", { label: "Harness" }, options(app.harnesses.map((n) => [`h:${n}`, n]), scope.kind === "harness" ? `h:${scope.name}` : "")),
       h("optgroup", { label: "One project's own settings" }, options(app.projects.map((p) => [`p:${p.path}`, p.title]), scope.kind === "project" ? `p:${scope.path}` : ""))),
-    scope.kind === "project" ? h("label", { class: "row" }, "based on", h("select", { onchange: async (e) => { scope.harness = e.target.value; const d = await api("GET", `/api/harness?name=${scope.harness}`); cfg = d.effective; draw(); } }, options(app.harnesses.map((n) => [n, n]), scope.harness))) : null);
+    scope.kind === "project" ? h("label", { class: "row" }, "based on", h("select", { onchange: async (e) => { scope.harness = e.target.value; const d = await api("GET", `/api/harness?name=${scope.harness}`); cfg = d.effective; fillDefaults(); draw(); } }, options(app.harnesses.map((n) => [n, n]), scope.harness))) : null);
   fill(main, h("h1", {}, "Harnesses"), h("p", { class: "lede" }, "Which model, effort and permission mode each step uses, which stages run, and how many rounds the loops get."), scopeBar, editor);
   await load();
 }
-const STAGE_LABELS = { clarify: "Clarifying questions", planApproval: "Plan approval", design: "HTML mockups", simplify: "Simplify pass", coderabbit: "CodeRabbit review", pr: "Pull request" };
-const LIMIT_LABELS = { planVersions: "Plan versions", reviewRounds: "Review rounds", testRounds: "Test rounds" };
+const ROLE_LABELS = { planReview: "plan check" };
+const STAGE_LABELS = { clarify: "Clarifying questions", planCheck: "Plan check by a second model", memory: "Project memory", planApproval: "Plan approval", design: "HTML mockups", simplify: "Simplify pass", coderabbit: "CodeRabbit review", pr: "Pull request" };
+const LIMIT_LABELS = { planVersions: "Plan versions", reviewRounds: "Review rounds", testRounds: "Test rounds", testQuestions: "Tester's questions" };
 
 // ---- Prompts ----
 async function viewPrompts() {

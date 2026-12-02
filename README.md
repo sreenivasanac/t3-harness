@@ -1,6 +1,6 @@
 # t3-harness
 
-A multi-model coding harness for [T3 Code](https://github.com/pingdotgg/t3code), with a local page to run it from. One workflow takes a task through explore, clarifying questions, a written plan, HTML mockups, build, review by a different vendor's model, browser testing, CodeRabbit and a pull request. You choose the model for each step and answer its questions as it goes.
+A multi-model coding harness for [T3 Code](https://github.com/pingdotgg/t3code), with a local page to run it from. One workflow takes a task through explore, clarifying questions, a written plan checked by a second model, HTML mockups, build, review by a different vendor's model, browser testing, CodeRabbit and a pull request with a risk score. You choose the model for each step and answer its questions as it goes.
 
 It is for people who already use T3 Code with more than one agent (Claude, Codex, Grok, Antigravity) and want each step done by the model that is best at it.
 
@@ -21,13 +21,17 @@ It is for people who already use T3 Code with more than one agent (Claude, Codex
 
 1. **Explore** the project, read-only.
 2. **Ask clarifying questions** where the task is ambiguous: product, design or technical. Each has options, a recommended one, and room for your own answer.
-3. **Plan.** A written technical plan with versions checked against the registry, a UI state matrix, test strategy, running cost and risks. Choices that are yours come back as decision cards.
+3. **Plan.** A written technical plan with versions checked against the registry, a UI state matrix, test strategy, running cost and risks. A model from another vendor checks it against your request and the code, and the planner fixes what it finds, before you see it. Choices that are yours come back as decision cards.
 4. **Mockups** for work with a UI: static HTML for each screen, state and width, with two or three directions where there is a real visual choice. You pick one.
 5. **Approval.** Approve, or send notes and get the next plan version.
 6. **Build** in its own git worktree.
 7. **Review** by another model in a fresh worktree; findings go back to the builder, for up to three rounds.
-8. **Simplify**, then **test** in a real browser, with failures going back to the builder.
-9. **CodeRabbit**, then a **pull request** once you say so.
+8. **Simplify**, then **test** in a real browser, with failures going back to the builder. A tester that is blocked asks you a question instead of giving up.
+9. **Out-of-scope findings.** Problems the reviewer or tester noticed outside the task are put to you one by one: fix now, save for a new run, or ignore. Saved ones appear in the Console under New run.
+10. **CodeRabbit**, then a **pull request** once you say so. A different model writes the description (summary, changes, out-of-scope findings, every test command and its result) and scores the risk of merging from 1 to 10 with a verdict; you see the score on the question.
+11. **Project memory.** A last step writes what the run had to find out (how to run and test the app, known traps, your recurring decisions) into `.t3/harness/memory/`, which every step of later runs reads first.
+
+**Autopilot** is for runs while you are away: each question is answered with its recommended option and the plan is approved without asking. The pull-request question still waits for you. Switch it on per run or in a harness.
 
 Each step's model, reasoning effort and permission mode are settings, as are which stages run and how many rounds the loops get. A harness is a JSON file; `quick` inherits from `full` and switches most stages off. A project can pick its harness and override any part of it.
 
@@ -54,7 +58,7 @@ Not checked: Windows and Linux; T3 Code versions other than 0.1.13; the `auto-ac
 
 Known limits:
 
-- T3 Code workflow questions take one choice. A multi-select answer is sent as the choice `Several` with the picked options in its reason. `docs/upstream-issue-draft.md` is the feature request for native support.
+- T3 Code workflow questions take one choice. A multi-select answer is sent as the choice `Several` with the picked options in its reason. `docs/upstream-requests.md` links the feature requests for native support.
 - The Console reads T3's project list from its SQLite database, read-only. If that schema changes, the project picker goes empty and you type the folder path instead.
 
 ## Quick start
@@ -131,6 +135,7 @@ Where things live once installed:
 | A project's own harness choice and overrides | `<project>/.t3/harness.json` |
 | A project's own prompts | `<project>/.t3/harness/prompts/<step>.md` |
 | A run's plans, mockups, notes and test reports | `<project>/.t3/harness/runs/<run id>/`, kept out of git through `.git/info/exclude` |
+| Project memory and saved follow-ups | `<project>/.t3/harness/memory/` and `<project>/.t3/harness/follow-ups.json`, also kept out of git |
 
 ## How it runs
 

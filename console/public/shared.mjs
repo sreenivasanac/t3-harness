@@ -2,10 +2,12 @@
 // so the browser loads this same file and `node --test console/test.mjs` covers it.
 
 export const ROLES = ["explore", "plan", "design", "build", "review", "test"];
+// Roles a harness may leave out: the workflow then uses another role's model (planReview: review).
+export const OPTIONAL_ROLES = ["planReview"];
 export const RUNTIME_MODES = ["auto", "auto-accept-edits", "approval-required", "full-access"];
-export const STAGES = ["clarify", "planApproval", "design", "simplify", "coderabbit", "pr"];
-export const LIMITS = ["planVersions", "reviewRounds", "testRounds"];
-export const PROMPTS = ["common", "explore", "clarify", "plan", "design", "build", "review", "fix", "simplify", "test", "coderabbit", "pr"];
+export const STAGES = ["clarify", "planCheck", "planApproval", "design", "simplify", "coderabbit", "pr", "memory"];
+export const LIMITS = ["planVersions", "reviewRounds", "testRounds", "testQuestions"];
+export const PROMPTS = ["common", "explore", "clarify", "plan", "plancheck", "design", "build", "review", "fix", "simplify", "test", "coderabbit", "risk", "pr", "learn"];
 // T3 caps nothing we know of, but a huge reason is unreadable on a question card; the full text is saved beside the plan.
 export const MAX_REASON = 20000;
 
@@ -38,14 +40,16 @@ export function diff(parent, effective) {
 
 // Rejects a config the workflow would fail on, with a message a person can act on.
 export function validateConfig(cfg) {
-  for (const r of ROLES) {
+  for (const r of [...ROLES, ...OPTIONAL_ROLES]) {
     const role = cfg.roles?.[r];
+    if (!role && OPTIONAL_ROLES.includes(r)) continue;
     if (!role?.instanceId || !role?.model) return `step "${r}" needs a provider and a model`;
     if (!Array.isArray(role.options ?? [])) return `step "${r}": options must be a list`;
     const mode = cfg.runtimeModes?.[r];
     if (mode !== undefined && !RUNTIME_MODES.includes(mode)) return `step "${r}": unknown permission mode "${mode}"`;
   }
   for (const s of Object.keys(cfg.stages ?? {})) if (typeof cfg.stages[s] !== "boolean") return `stage "${s}" must be on or off`;
+  if (cfg.autopilot !== undefined && typeof cfg.autopilot !== "boolean") return "autopilot must be on or off";
   for (const l of LIMITS) {
     const n = cfg.limits?.[l];
     if (!Number.isInteger(n) || n < 1 || n > 20) return `limit "${l}" must be a whole number from 1 to 20`;

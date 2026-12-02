@@ -13,7 +13,7 @@ import { basename, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import {
-  ROLES, RUNTIME_MODES, STAGES, LIMITS, PROMPTS,
+  ROLES, OPTIONAL_ROLES, RUNTIME_MODES, STAGES, LIMITS, PROMPTS,
   merge, diff, validateConfig, validName, fromPlannotator, parseGateOutput, isInside, clip,
 } from "./public/shared.mjs";
 
@@ -139,6 +139,12 @@ function projectConfig(project) {
   return { harness, overrides, effective: merge(loadHarness(harness), overrides) };
 }
 
+// ---- follow-ups ----
+const followUpsFile = (project) => join(project, ".t3", "harness", "follow-ups.json");
+function readFollowUps(project) {
+  try { const v = readJson(followUpsFile(project)); return Array.isArray(v) ? v.filter((it) => it && typeof it.summary === "string") : []; } catch { return []; }
+}
+
 // ---- prompts ----
 const promptFile = (name, project) =>
   project ? join(project, ".t3", "harness", "prompts", `${name}.md`) : join(HARNESS_HOME, "prompts", `${name}.md`);
@@ -185,7 +191,7 @@ function runFiles(artifacts) {
   if (!artifacts || !existsSync(artifacts)) return [];
   const out = [];
   for (const f of readdirSync(artifacts).sort()) {
-    if (/^(plan-v\d+|notes-.+)\.md$/.test(f)) out.push({ label: f, path: join(artifacts, f) });
+    if (/^(plan-v\d+|notes-.+|pr-description)\.md$/.test(f) || /^plancheck-v\d+\.json$/.test(f)) out.push({ label: f, path: join(artifacts, f) });
     else if (f === "design" && existsSync(join(artifacts, f, "index.html"))) out.push({ label: "mockups", path: join(artifacts, f, "index.html") });
     else if (/^test-\d+$/.test(f) && existsSync(join(artifacts, f, "report.md"))) out.push({ label: `${f} report`, path: join(artifacts, f, "report.md") });
   }
@@ -292,7 +298,7 @@ async function body(req) {
 const routes = {
   "GET /api/state": async () => ({
     projects: await listProjects(), providers: listProviders(), harnesses: harnessNames(),
-    constants: { ROLES, RUNTIME_MODES, STAGES, LIMITS, PROMPTS },
+    constants: { ROLES, OPTIONAL_ROLES, RUNTIME_MODES, STAGES, LIMITS, PROMPTS },
   }),
   "GET /api/inbox": async () => ({ questions: await inbox() }),
   "POST /api/answer": async (_q, b) => ({ sent: await answer(b.runId, b.name, b.value) }),
@@ -311,6 +317,7 @@ const routes = {
     if (b.harness) { need(harnessNames().includes(b.harness), `no harness named "${b.harness}"`); input.harness = b.harness; }
     if (b.baseRef) { need(/^[\w./-]{1,200}$/.test(b.baseRef), "bad branch name"); input.baseRef = b.baseRef; }
     if (b.thread) { need(/^[\w:%.-]{1,300}$/.test(b.thread), "bad thread id"); input.thread = b.thread; }
+    if (b.autopilot === true) input.autopilot = true;
     const started = await t3json(["workflow", "start", WORKFLOW, "--input", JSON.stringify(input), "--key", `console-${Date.now()}`]);
     return { run: started.run };
   },
@@ -325,6 +332,14 @@ const routes = {
       threads = (await t3json(["thread", "list", "--project", project])).filter((t) => !String(t.threadId).startsWith("workflow:")).slice(0, 30).map((t) => ({ id: t.threadId, title: t.title }));
     } catch {}
     return { project, branches, current, threads, isGit: current !== null, ...projectConfig(project) };
+  },
+  // Findings a run found outside its task and the owner saved for later (written by the workflow).
+  "GET /api/followups": async (q) => ({ items: readFollowUps(await projectPath(q.get("project"))) }),
+  "POST /api/followups/remove": async (_q, b) => {
+    const project = await projectPath(b.project);
+    const left = readFollowUps(project).filter((it) => it.id !== b.id);
+    writeJson(followUpsFile(project), left);
+    return { items: left };
   },
   "GET /api/harness": async (q) => {
     const name = q.get("name");

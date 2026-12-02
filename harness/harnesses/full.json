@@ -1,5 +1,5 @@
 {
-  "description": "Vorflux-style: explore, plan with decisions and approval, HTML mockups, build, cross-vendor review loop, simplify, browser test, CodeRabbit, PR.",
+  "description": "Vorflux-style: explore, clarifying questions, plan checked by a second model, decisions and approval, HTML mockups, build, cross-vendor review loop, simplify, browser test, out-of-scope findings, CodeRabbit, PR with a risk score, project memory.",
   "roles": {
     "explore": {
       "instanceId": "claudeAgent",
@@ -60,6 +60,16 @@
           "value": "high"
         }
       ]
+    },
+    "planReview": {
+      "instanceId": "codex",
+      "model": "gpt-6.2-astra",
+      "options": [
+        {
+          "id": "reasoningEffort",
+          "value": "high"
+        }
+      ]
     }
   },
   "runtimeModes": {
@@ -68,7 +78,8 @@
     "design": "auto",
     "build": "auto",
     "review": "auto",
-    "test": "full-access"
+    "test": "full-access",
+    "planReview": "auto"
   },
   "stages": {
     "planApproval": true,
@@ -76,11 +87,15 @@
     "simplify": true,
     "coderabbit": true,
     "pr": true,
-    "clarify": true
+    "clarify": true,
+    "planCheck": true,
+    "memory": true
   },
   "limits": {
     "planVersions": 6,
     "reviewRounds": 3,
-    "testRounds": 2
-  }
+    "testRounds": 2,
+    "testQuestions": 2
+  },
+  "autopilot": false
 }

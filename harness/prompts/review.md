@@ -8,4 +8,6 @@ Judge each finding on its merits: how often the case really happens and how bad 
 
 {{previous}}
 
-Write the findings to `{{artifacts}}/review-{{round}}.json` too. Return `verdict` ("clean" when nothing blocking or major is left, else "changes") and the findings.
+A problem you notice that this branch did not cause and the task does not cover is out of scope: do not put it in the findings. List it in `outOfScope` (what it is, the file, why it matters) so the owner can decide about it separately.
+
+Write the findings to `{{artifacts}}/review-{{round}}.json` too. Return `verdict` ("clean" when nothing blocking or major is left, else "changes"), the findings, and `outOfScope` (an empty list when there is nothing).

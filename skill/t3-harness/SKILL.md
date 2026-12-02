@@ -30,8 +30,15 @@ Optional input: `"harness": "quick"` (else the project's `.t3/harness.json`, els
 ## Follow and answer
 
 - `t3 workflow list`, `t3 workflow show <run>`; each agent step is an ordinary thread you can open from **Open workflows** in the command palette.
-- Clarifying questions (`clarify-N`, after explore), decision cards, mockup option picks (`variant-vV-N`), plan approval and the PR question appear under **Needs you** (web, desktop and phone) or `t3 workflow questions`. Answer in the app, or `t3 workflow signal '{"choice":"Approve"}' --run <run> --wait <name>`; "Revise", "Other" and "Several" (multi-select questions: name the options that apply) need a reason: `'{"choice":"Revise","reason":"..."}'`. `stages.clarify` turns the clarifying step on or off.
+- Clarifying questions (`clarify-N`, after explore), decision cards, mockup option picks (`variant-vV-N`), plan approval, a blocked tester's questions (`test-question-N`), out-of-scope findings (`scope-N`: Save for a new run / Fix now / Ignore) and the PR question appear under **Needs you** (web, desktop and phone) or `t3 workflow questions`. Answer in the app, or `t3 workflow signal '{"choice":"Approve"}' --run <run> --wait <name>`; "Revise", "Other" and "Several" (multi-select questions: name the options that apply) need a reason: `'{"choice":"Revise","reason":"..."}'`. `stages.clarify` turns the clarifying step on or off.
 - A failed or timed-out agent step pauses the run: open its thread, fix the cause, then `t3 workflow resume <run>`.
+
+## Stages added in version 5
+
+- `stages.planCheck`: a second model (`roles.planReview`, else the review role) checks each plan version before the owner sees it.
+- `stages.memory`: a last step updates `<project>/.t3/harness/memory/` (`knowledge.md`, `testing.md`, `preferences.md`); every step reads that folder first.
+- `"autopilot": true` in a harness file, or in a run's input, answers every question except `open-pr` with the recommended option and approves the plan unasked. The run's result lists what was auto-answered.
+- The PR question shows a risk score; the description the risk step wrote is `pr-description.md` in the run folder. Findings saved for later are in `<project>/.t3/harness/follow-ups.json`.
 
 ## Harness Console
 

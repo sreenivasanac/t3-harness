@@ -28,6 +28,19 @@ test("the shipped harness is valid, a broken one is not", () => {
   assert.match(validateConfig(limit), /reviewRounds/);
 });
 
+test("new settings validate, and older harness files still pass", () => {
+  assert.equal(full.stages.planCheck, true);
+  assert.equal(full.stages.memory, true);
+  assert.equal(full.limits.testQuestions, 2);
+  const old = structuredClone(full); delete old.roles.planReview; delete old.autopilot;
+  old.limits.testQuestions = 2;
+  assert.equal(validateConfig(old), null);
+  const bad = structuredClone(full); bad.autopilot = "yes";
+  assert.match(validateConfig(bad), /autopilot/);
+  const half = structuredClone(full); half.roles.planReview = { instanceId: "codex" };
+  assert.match(validateConfig(half), /planReview/);
+});
+
 test("answers", () => {
   assert.deepEqual(toAnswer({ picked: ["A"] }), { choice: "A" });
   assert.deepEqual(toAnswer({ picked: [], other: " mine " }), { choice: "Other", reason: "mine" });
