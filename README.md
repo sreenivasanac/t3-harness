@@ -84,7 +84,9 @@ The harness presets name models that exist on the author's machine (`claude-opus
 
 ## Preparing a project
 
-Build, review and test each run in a fresh git worktree. A new worktree has no installed dependencies and none of the files git ignores, such as `.env`. Give the project a `t3.json` so T3 Code prepares each worktree before the agent starts. This one is for a pnpm project; use your project's own install command:
+Build, review and test each run in a fresh git worktree. A new worktree has no installed dependencies and none of the files git ignores, such as `.env`. The simplest fix covers every project at once. `install.sh` puts a script at `~/.t3/harness/worktree-setup.sh` that installs dependencies wherever it finds a lockfile (pnpm, npm, yarn, bun or uv), and copies no ignored files. In T3 Code, open Settings → Projects → Actions with "All projects" selected, add an action whose command is `"$HOME/.t3/harness/worktree-setup.sh"`, and set it to run when a worktree is created. The worktrees this workflow creates get it in both Auto and Full access.
+
+For one project, or to copy `.env` as well, give the project a `t3.json` instead. This one is for a pnpm project; use your project's own install command:
 
 ```json
 {
@@ -102,7 +104,7 @@ Build, review and test each run in a fresh git worktree. A new worktree has no i
 
 Then import the script in T3 Code under Settings → Projects → Actions; the file alone does not register it.
 
-T3 Code skips this script for worktrees an agent creates below Full access, so the steps that need it must run in Full access (the `test` step does by default). Leave the `cp` out if agents should not see the project's secrets.
+T3 Code skips setup scripts for a worktree that an agent starts by itself below Full access, for example with `t3 thread start --worktree`. Leave the `cp` out if agents should not see the project's secrets.
 
 ## Layout
 
@@ -110,6 +112,7 @@ T3 Code skips this script for worktrees an agent creates below Full access, so t
 workflow/harness.ts      the T3 Code workflow
 harness/harnesses/       full.json, quick.json
 harness/prompts/         one Markdown prompt per step; common.md is prepended to each
+harness/worktree-setup.sh  installs dependencies in a new worktree
 console/server.mjs       the Console's server (Node, no dependencies)
 console/public/          the page: index.html, app.css, app.js, shared.mjs
 console/test.mjs         checks for the shared logic

@@ -33,11 +33,14 @@ cp "$REPO/workflow/harness.ts" "$target"
 echo "workflow   $target"
 
 for kind in harnesses prompts; do
-  for f in "$REPO/harness/$kind"/*; do
+  for f in "$REPO/harness/$kind"/*.*; do
     dest="$HARNESS_HOME/$kind/$(basename "$f")"
     if [ -e "$dest" ]; then echo "kept       $dest"; else cp "$f" "$dest"; echo "added      $dest"; fi
   done
 done
+
+dest="$HARNESS_HOME/worktree-setup.sh"
+if [ -e "$dest" ]; then echo "kept       $dest"; else cp "$REPO/harness/worktree-setup.sh" "$dest"; chmod +x "$dest"; echo "added      $dest"; fi
 
 if [ -e "$SKILLS/t3-harness" ] && [ ! -L "$SKILLS/t3-harness" ]; then
   echo "kept       $SKILLS/t3-harness (a folder of yours, not replaced)"
