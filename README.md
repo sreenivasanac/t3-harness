@@ -68,6 +68,8 @@ cd t3-harness
 t3-harness-console
 ```
 
+`install.sh` refuses to replace the workflow while a harness run is unfinished, because a run keeps the version it started with. Finish or cancel those runs first, or set `FORCE=1`.
+
 `install.sh` copies the workflow to `~/.t3/workflows/`, adds the harness presets and prompts to `~/.t3/harness/` where you have none (it never overwrites yours), and links the skill and the `t3-harness-console` command.
 
 `t3-harness-console` prints a link with an access token. Open it once, in T3 Code's browser panel or any browser.
@@ -82,7 +84,7 @@ The harness presets name models that exist on the author's machine (`claude-opus
 
 ## Preparing a project
 
-Build, review and test each run in a fresh git worktree. A new worktree has no installed dependencies and none of the files git ignores, such as `.env`. Give the project a `t3.json` so T3 Code prepares each worktree before the agent starts:
+Build, review and test each run in a fresh git worktree. A new worktree has no installed dependencies and none of the files git ignores, such as `.env`. Give the project a `t3.json` so T3 Code prepares each worktree before the agent starts. This one is for a pnpm project; use your project's own install command:
 
 ```json
 {
@@ -97,6 +99,8 @@ Build, review and test each run in a fresh git worktree. A new worktree has no i
   ]
 }
 ```
+
+Then import the script in T3 Code under Settings → Projects → Actions; the file alone does not register it.
 
 T3 Code skips this script for worktrees an agent creates below Full access, so the steps that need it must run in Full access (the `test` step does by default). Leave the `cp` out if agents should not see the project's secrets.
 
@@ -127,7 +131,7 @@ Where things live once installed:
 
 ## How it runs
 
-Nothing is deployed. The workflow runs inside your T3 Code server, and the Console is a process on your machine, bound to `127.0.0.1:4317` (`HARNESS_CONSOLE_PORT` changes the port).
+Nothing is deployed. The workflow runs inside your T3 Code server, and the Console is a process on your machine, bound to `127.0.0.1:4317` (`HARNESS_CONSOLE_PORT` changes the port; set it for the T3 Code server as well, because the links on question cards are built there).
 
 ## Data
 

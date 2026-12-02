@@ -13,6 +13,19 @@ if [ -d "$HOME/.agents/skills" ]; then SKILLS="$HOME/.agents/skills"; else SKILL
 mkdir -p "$T3_HOME/workflows" "$HARNESS_HOME/harnesses" "$HARNESS_HOME/prompts" "$BIN_DIR" "$SKILLS"
 
 target="$T3_HOME/workflows/harness.ts"
+# A run resumes with the workflow version it started on, and this file defines only the newest one.
+# So the workflow is not replaced while harness runs are unfinished, unless FORCE=1.
+if [ -f "$target" ] && ! cmp -s "$target" "$REPO/workflow/harness.ts" && [ "${FORCE:-0}" != "1" ] && command -v t3 >/dev/null 2>&1; then
+  open_runs=0
+  for status in running waiting paused; do
+    n=$(t3 workflow list --status "$status" 2>/dev/null | grep -c '  harness  ' || true)
+    open_runs=$((open_runs + n))
+  done
+  if [ "$open_runs" -gt 0 ]; then
+    echo "stopped    $open_runs harness run(s) are unfinished. Finish or cancel them (t3 workflow list), or run: FORCE=1 ./install.sh"
+    exit 1
+  fi
+fi
 if [ -f "$target" ] && ! cmp -s "$target" "$REPO/workflow/harness.ts"; then
   cp "$target" "$target.bak-$(date +%Y%m%d-%H%M%S)"
 fi
