@@ -219,10 +219,12 @@ workflow(
     // (the Harness Console sends real multi-select answers in that same shape). Returns "question\n  Owner: answer".
     const askOne = (name, kind, q) =>
       Effect.gen(function* () {
-        if (autopilot && q.options.length > 0) {
+        if (autopilot) {
+          // Never wait for a person on autopilot, even when a question came with no options.
           const pick = q.options.find((o) => o.recommended) ?? q.options[0];
-          autoAnswered.push(`${q.question} -> ${pick.label}`);
-          return `- ${q.question}\n  Owner: ${pick.label} (auto-answered by autopilot: the recommended option)`;
+          const said = pick ? pick.label : "no options were given: use your best judgement and say what you assumed";
+          autoAnswered.push(`${q.question} -> ${said}`);
+          return `- ${q.question}\n  Owner: ${said} (auto-answered by autopilot)`;
         }
         const choices = q.options.map((o) => ({ value: o.label, description: `${o.recommended ? "Recommended. " : ""}${o.description}` }));
         if (q.multiSelect) choices.push({ value: "Several", description: "More than one applies: name them", requireReason: true });
@@ -448,6 +450,7 @@ workflow(
       // A blocked tester asks the owner instead of giving up, then carries on in the same thread.
       while (test.value.question && asked < (cfg.limits.testQuestions ?? DEFAULT_TEST_QUESTIONS)) {
         asked += 1;
+        scope.push(...(test.value.outOfScope ?? [])); // the follow-up reply replaces this one
         const answer = yield* askOne(`test-question-${asked}`, "test", { ...test.value.question, area: "technical", multiSelect: false });
         test = yield* agent(`test-${t}-answered-${asked}`, {
           thread: test.thread,
@@ -547,7 +550,12 @@ workflow(
         ],
       });
       if (Option.isSome(go) && go.value.choice === "Open PR") {
-        const body_line = `Use \`${risk.value.descriptionPath}\` as the body. Update it first if anything changed since it was written.`;
+        const r2 = risk.value.risk;
+        const body_line =
+          `Use \`${risk.value.descriptionPath}\` as the body. Update it first if anything changed since it was written. ` +
+          "If that file is missing or lacks a section, write the body yourself with these sections: Summary, Changes, Out-of-scope findings, " +
+          `Testing (status ${test ? test.value.status : "not run"}${test ? `, report ${test.value.reportPath}` : ""}; every command run and its result), ` +
+          `and Risk assessment (${r2.score}/10, ${r2.level}, ${r2.verdict}: ${r2.summary}).`;
         const pr = yield* agent("pr", { thread: build.thread, brief: brief("pr", { branch, body_line }), returns: PrOut, timeout: "1 hour" });
         prUrl = pr.value.url;
         // Ties the run to its pull request, so the PR's view and `t3 workflow list --subject <url>` show it.

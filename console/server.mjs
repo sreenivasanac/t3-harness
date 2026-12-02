@@ -317,7 +317,8 @@ const routes = {
     if (b.harness) { need(harnessNames().includes(b.harness), `no harness named "${b.harness}"`); input.harness = b.harness; }
     if (b.baseRef) { need(/^[\w./-]{1,200}$/.test(b.baseRef), "bad branch name"); input.baseRef = b.baseRef; }
     if (b.thread) { need(/^[\w:%.-]{1,300}$/.test(b.thread), "bad thread id"); input.thread = b.thread; }
-    if (b.autopilot === true) input.autopilot = true;
+    // Sent as true or false, so an unticked box turns off a harness's own autopilot setting too.
+    if (typeof b.autopilot === "boolean") input.autopilot = b.autopilot;
     const started = await t3json(["workflow", "start", WORKFLOW, "--input", JSON.stringify(input), "--key", `console-${Date.now()}`]);
     return { run: started.run };
   },

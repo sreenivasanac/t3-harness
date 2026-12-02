@@ -195,17 +195,21 @@ async function viewNew() {
         h("button", { type: "button", class: "quiet", onclick: async () => { try { drawFollowUps((await api("POST", "/api/followups/remove", { project: current(), id: it.id })).items); } catch (e) { toast(e.message); } } }, "Remove")))))] : []);
   const start = h("button", { class: "primary", type: "submit" }, "Start run");
   const current = () => (picker.value === "" ? path.value.trim() : picker.value);
+  let loads = 0; // a slow reply for a project picked earlier must not overwrite the current one
   const load = async () => {
     error.textContent = ""; note.textContent = "";
     if (!current()) return;
+    const mine = ++loads, project = current();
     try {
-      const p = await api("GET", `/api/project?path=${encodeURIComponent(current())}`);
+      const p = await api("GET", `/api/project?path=${encodeURIComponent(project)}`);
+      const follow = await api("GET", `/api/followups?project=${encodeURIComponent(project)}`);
+      if (mine !== loads) return;
       fill(harness, ...options(app.harnesses.map((n) => [n, n]), p.harness));
       fill(branch, ...options(p.branches.map((b) => [b, b === p.current ? `${b} (checked out)` : b]), p.current));
       fill(thread, ...options([["", "A new thread"], ...p.threads.map((t) => [t.id, t.title])], ""));
       note.textContent = p.isGit ? "" : "This folder is not a git repository yet: the build step needs one (git init and a first commit).";
       autopilot.checked = !!p.effective?.autopilot;
-      drawFollowUps((await api("GET", `/api/followups?project=${encodeURIComponent(current())}`)).items);
+      drawFollowUps(follow.items);
     } catch (e) { error.textContent = e.message; }
   };
   const picker = projectSelect(app.projects[0]?.path ?? "", (v) => { path.hidden = v !== ""; load(); }, [["", "Another folder…"]]);
@@ -213,7 +217,7 @@ async function viewNew() {
   if (!app.projects.length) path.hidden = false;
   fill(main, h("h1", {}, "New run"), h("p", { class: "lede" }, "Starts the harness on one project. Questions it asks appear under Needs you."),
     h("form", { onsubmit: (e) => { e.preventDefault(); busy(start, error, async () => {
-      await api("POST", "/api/start", { project: current(), task: task.value, harness: harness.value, baseRef: branch.value || undefined, thread: thread.value || undefined, autopilot: autopilot.checked || undefined });
+      await api("POST", "/api/start", { project: current(), task: task.value, harness: harness.value, baseRef: branch.value || undefined, thread: thread.value || undefined, autopilot: autopilot.checked });
       toast("Run started"); location.hash = "#runs";
     }); } },
       h("label", { class: "field" }, h("span", {}, "Project"), h("div", { class: "row" }, picker, path)), note,
