@@ -16,10 +16,14 @@ import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
 import { join, resolve, dirname } from "node:path";
 
-const { workflow, step, agent, ask, stop, title, tags } = T3;
+const { workflow, step, agent, ask, stop, title, tags, subject } = T3;
 
 // Same home as install.sh and the Console: T3CODE_HOME when set, else ~/.t3.
 const HARNESS_HOME = join(globalThis.process?.env?.T3CODE_HOME ?? join(homedir(), ".t3"), "harness");
+// Shown as a link on every question card. The Harness Console (`t3-harness-console`) answers the same
+// questions with checkboxes, side-by-side mockups and inline plan review.
+const CONSOLE_URL = `http://127.0.0.1:${globalThis.process?.env?.HARNESS_CONSOLE_PORT ?? 4317}/#inbox`;
+const CONSOLE_LINK = [{ label: "Open in Harness Console", url: CONSOLE_URL }];
 const PROMPTS = ["common", "explore", "clarify", "plan", "design", "build", "review", "fix", "simplify", "test", "coderabbit", "pr"];
 const ROLES = ["explore", "plan", "design", "build", "review", "test"];
 
@@ -131,7 +135,7 @@ const PrOut = Schema.Struct({ url: Schema.String });
 workflow(
   "harness",
   {
-    version: 3,
+    version: 4,
     payload: Schema.Struct({
       project: Schema.String,
       task: Schema.String,
@@ -164,6 +168,7 @@ workflow(
           kind,
           title: q.question.slice(0, 200),
           data: { why: q.why, area: q.area ?? null, multiSelect: !!q.multiSelect, options: q.options, ...(q.extra ?? {}) },
+          links: CONSOLE_LINK,
           choices,
         });
         const said = Option.isNone(answer)
@@ -267,6 +272,7 @@ workflow(
         kind: "approval",
         title: `Approve plan v${version}${design ? " and mockups" : ""}?`,
         data: { summary: plan.value.summary, plan: plan.value.planPath, mockups: design ? design.value.indexPath : null },
+        links: CONSOLE_LINK,
         choices: [
           { value: "Approve", description: "Build it" },
           { value: "Revise", description: "Write your notes; the planner writes the next version", requireReason: true },
@@ -374,6 +380,8 @@ workflow(
       if (Option.isSome(go) && go.value.choice === "Open PR") {
         const pr = yield* agent("pr", { thread: build.thread, brief: brief("pr", { branch }), returns: PrOut, timeout: "1 hour" });
         prUrl = pr.value.url;
+        // Ties the run to its pull request, so the PR's view and `t3 workflow list --subject <url>` show it.
+        if (/^https?:\/\//.test(prUrl)) yield* subject(prUrl);
       }
     }
 

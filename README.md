@@ -80,6 +80,26 @@ t3 workflow start harness --input '{"project":"/abs/path/to/project","task":"Wha
 
 The harness presets name models that exist on the author's machine (`claude-opus-5-5`, `gpt-6.2-astra` and others). Open **Harnesses** in the Console and pick the ones your T3 Code lists.
 
+## Preparing a project
+
+Build, review and test each run in a fresh git worktree. A new worktree has no installed dependencies and none of the files git ignores, such as `.env`. Give the project a `t3.json` so T3 Code prepares each worktree before the agent starts:
+
+```json
+{
+  "$schema": "https://t3.codes/schema/t3.json",
+  "scripts": [
+    {
+      "name": "Setup",
+      "command": "cp \"$T3CODE_PROJECT_ROOT/.env\" .env 2>/dev/null; pnpm install --frozen-lockfile",
+      "runOnWorktreeCreate": true,
+      "async": false
+    }
+  ]
+}
+```
+
+T3 Code skips this script for worktrees an agent creates below Full access, so the steps that need it must run in Full access (the `test` step does by default). Leave the `cp` out if agents should not see the project's secrets.
+
 ## Layout
 
 ```
@@ -113,6 +133,7 @@ Nothing is deployed. The workflow runs inside your T3 Code server, and the Conso
 
 - The Console sends nothing off the machine. It runs the `t3` command, reads and writes the files in the table above, and reads T3 Code's database read-only for the project list.
 - It serves files only from projects' `.t3/harness/runs/` folders, and serves mockups with a sandbox policy so agent-written HTML cannot call the Console.
+- Every question card links to the Console at `http://127.0.0.1:4317`; the link only works on the machine running it.
 - Access needs the token in `~/.t3/harness/console-token` (set as a cookie on first open). Requests with another `Host` or `Origin` are refused.
 - Plannotator is started with sharing, telemetry, its web reader and its AI helper switched off.
 - The agents themselves send your code to whichever model providers you chose in T3 Code.
