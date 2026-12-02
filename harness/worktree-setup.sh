@@ -15,12 +15,16 @@ MAX_KB=5120
 SKIP='node_modules|\.venv|venv|dist|build|out|\.next|\.nuxt|target|\.gradle|Pods|DerivedData|__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|\.turbo|\.cache|coverage|\.git|\.t3|\.playwright-mcp|\.DS_Store|[^/]*\.egg-info'
 
 if [ "${COPY_IGNORED:-1}" != "0" ] && [ -n "$ROOT" ] && [ -d "$ROOT" ] && [ "$(cd "$ROOT" && pwd -P)" != "$(pwd -P)" ]; then
-  git -C "$ROOT" ls-files --others --ignored --exclude-standard --directory |
+  git -C "$ROOT" -c core.quotePath=false ls-files --others --ignored --exclude-standard --directory |
   while IFS= read -r rel; do
     rel=${rel%/}
     [ -n "$rel" ] || continue
     printf '/%s/\n' "$rel" | grep -Eq "/($SKIP)/" && continue
     [ -e "$rel" ] && continue # never overwrite what the branch already has
+    # Copy only what this worktree ignores too. A file its branch does not ignore would show up
+    # as a new file here, and a secret could then be committed by mistake.
+    probe=$rel; [ -d "$ROOT/$rel" ] && probe="$rel/" # folder rules such as "data/" only match with the slash
+    git check-ignore -q "$probe" || { echo "setup: skipped $rel (this branch does not ignore it)"; continue; }
     kb=$(du -sk "$ROOT/$rel" 2>/dev/null | cut -f1)
     if [ "${kb:-0}" -gt "$MAX_KB" ]; then echo "setup: skipped $rel (${kb} KB, over the limit)"; continue; fi
     if mkdir -p "$(dirname "$rel")" && cp -Rp "$ROOT/$rel" "$rel"; then echo "setup: copied $rel"; else echo "setup: could not copy $rel" >&2; fi
