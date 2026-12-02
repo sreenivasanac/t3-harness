@@ -18,7 +18,8 @@ import { join, resolve, dirname } from "node:path";
 
 const { workflow, step, agent, ask, stop, title, tags } = T3;
 
-const HARNESS_HOME = join(homedir(), ".t3", "harness");
+// Same home as install.sh and the Console: T3CODE_HOME when set, else ~/.t3.
+const HARNESS_HOME = join(globalThis.process?.env?.T3CODE_HOME ?? join(homedir(), ".t3"), "harness");
 const PROMPTS = ["common", "explore", "clarify", "plan", "design", "build", "review", "fix", "simplify", "test", "coderabbit", "pr"];
 const ROLES = ["explore", "plan", "design", "build", "review", "test"];
 
@@ -231,6 +232,8 @@ workflow(
           ? yield* agent(`design-v${version}`, { thread: designThread, brief: designBrief, returns: DesignOut, timeout: "3 hours" })
           : yield* agent(`design-v${version}`, { ...newThread("design"), brief: designBrief, returns: DesignOut, timeout: "3 hours" });
         designThread = design.thread;
+      } else {
+        design = undefined; // a revised plan with no UI must not carry the earlier version's mockups forward
       }
 
       // Mockup options: one card per section with variations; the picks go to the builder.
@@ -262,7 +265,7 @@ workflow(
       if (!cfg.stages.planApproval) break;
       const verdict = yield* ask(`approve-v${version}`, {
         kind: "approval",
-        title: `Approve plan v${version}${design ? " and mockups" : ""}? ${plan.value.planPath}`.slice(0, 200),
+        title: `Approve plan v${version}${design ? " and mockups" : ""}?`,
         data: { summary: plan.value.summary, plan: plan.value.planPath, mockups: design ? design.value.indexPath : null },
         choices: [
           { value: "Approve", description: "Build it" },

@@ -130,8 +130,8 @@ async function viewInbox() {
     fill(list, ...[...groups.values()].map((qs) => h("div", { class: "run-group" },
       h("p", { class: "caption" }, shortTitle(qs[0].runTitle)), qs.map((q) => questionEl(q, refresh)))));
   };
+  pollTimer = setInterval(refresh, POLL_MS); // set before the first await, so leaving the view always clears it
   await refresh();
-  pollTimer = setInterval(refresh, POLL_MS);
 }
 function setCount(n) {
   const el = document.getElementById("count");
@@ -235,7 +235,7 @@ async function viewHarness() {
     }) }, scope.kind === "harness" ? `Save "${scope.name}"` : "Save for this project");
     const copy = h("button", { onclick: () => busy(copy, error, async () => {
       const name = saveAs.value.trim();
-      await api("PUT", "/api/harness", { name, inherits: scope.kind === "harness" ? scope.name : scope.harness, description: "", effective: cfg });
+      await api("PUT", "/api/harness", { name, create: true, inherits: scope.kind === "harness" ? scope.name : scope.harness, description: "", effective: cfg });
       app.harnesses = [...new Set([...app.harnesses, name])].sort(); scope = { kind: "harness", name }; toast(`Saved as "${name}"`); await load();
     }) }, "Save as a new harness");
     fill(editor, 

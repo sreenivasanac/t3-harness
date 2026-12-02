@@ -4,7 +4,7 @@ The plan is at `{{plan_path}}`. Design the user interface it describes as static
 
 {{notes}}
 
-1. Write one self-contained HTML file per screen, state and width to `{{artifacts}}/design/`, named `<screen>-<state>-<width>.html` (for example `settings-error-390.html`). Cover every row of the plan's state matrix that applies, at 390 px and 1440 px.
+1. Write one self-contained HTML file per screen, state and width to `{{artifacts}}/design/`, named `<screen>-<state>-<width>.html` (for example `settings-error-390.html`). A screen drawn in more than one direction (step 2) adds the direction's key: `<screen>-<state>-<direction>-<width>.html`, so no direction overwrites another. Cover every row of the plan's state matrix that applies, at 390 px and 1440 px.
 2. Options for the owner: wherever the plan leaves a real visual or product choice (aesthetic, theme, colour direction, layout, density, navigation, onboarding flow), make 2 clearly different directions of the screens that choice affects, or 3 when a third is genuinely distinct. Different means a different idea, not a recoloured copy. Mark one as recommended. Do not invent choices where the plan or the owner already decided.
 3. Write `{{artifacts}}/design/design-plan.json`: `{ "tokens": {...}, "sections": [ { "title", "key", "description", "variations": [ { "title", "key", "html_link", "is_recommended" } ] } ] }`.
 4. Write `{{artifacts}}/design/index.html` that links every mockup, grouped by screen, so the owner can review them in a browser.

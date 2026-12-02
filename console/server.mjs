@@ -7,9 +7,9 @@
 import http from "node:http";
 import { execFile, spawn } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync, chmodSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync, chmodSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, extname, join, resolve } from "node:path";
+import { basename, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import {
@@ -26,12 +26,14 @@ const T3_BIN = process.env.T3_BIN ?? "t3";
 const PLANNOTATOR_BIN = process.env.PLANNOTATOR_BIN ?? "plannotator";
 const WORKFLOW = "harness";
 const TOKEN_FILE = join(HARNESS_HOME, "console-token");
+const EXTRA_PROJECTS_FILE = join(HARNESS_HOME, "console-projects.json"); // folders typed by hand
 const PUBLIC = join(dirname(fileURLToPath(import.meta.url)), "public");
 const MAX_BODY = 2 * 1024 * 1024;
 const MAX_REVIEW_FILES = 40;
 // Plannotator runs with sharing, telemetry, the web reader and its AI helper turned off: nothing leaves the machine.
+// PLANNOTATOR_REMOTE=0 keeps its server on 127.0.0.1 even inside an SSH session.
 const PLANNOTATOR_ENV = {
-  PLANNOTATOR_BROWSER: "none", PLANNOTATOR_SHARE: "disabled", PLANNOTATOR_AI: "disabled",
+  PLANNOTATOR_REMOTE: "0", PLANNOTATOR_BROWSER: "none", PLANNOTATOR_SHARE: "disabled", PLANNOTATOR_AI: "disabled",
   PLANNOTATOR_JINA: "0", NO_ANON_PING: "1", DO_NOT_TRACK: "1",
 };
 
@@ -61,6 +63,19 @@ const tokenOk = (given) => {
 // Projects come from T3's database, opened read-only. If that fails (schema change, no database) the
 // Console still works: the person types a folder path instead of picking a project.
 async function listProjects() {
+  const fromT3 = await t3Projects();
+  const known = new Set(fromT3.map((p) => p.path));
+  const extra = extraProjects().filter((p) => !known.has(p) && existsSync(p)).map((p) => ({ id: null, title: basename(p), path: p }));
+  return [...fromT3, ...extra];
+}
+// Folders the person typed instead of picking. Remembered so their runs' files stay readable when the
+// database cannot be read.
+const extraProjects = () => { try { const v = readJson(EXTRA_PROJECTS_FILE); return Array.isArray(v) ? v.filter((p) => typeof p === "string") : []; } catch { return []; } };
+function rememberProject(path) {
+  const all = extraProjects();
+  if (!all.includes(path)) writeJson(EXTRA_PROJECTS_FILE, [...all, path]);
+}
+async function t3Projects() {
   try {
     const { DatabaseSync } = await import("node:sqlite");
     const db = new DatabaseSync(join(T3_HOME, "userdata", "statev2.sqlite"), { readOnly: true });
@@ -112,7 +127,8 @@ const projectFile = (project) => join(project, ".t3", "harness.json");
 async function projectPath(input) {
   need(typeof input === "string" && input.trim(), "choose a project");
   const p = resolve(input.trim().replace(/^~(?=\/|$)/, homedir()));
-  need(existsSync(p), `folder not found: ${p}`);
+  need(existsSync(p) && statSync(p).isDirectory(), `folder not found: ${p}`);
+  if (!(await t3Projects()).some((x) => x.path === p)) rememberProject(p);
   return p;
 }
 
@@ -140,6 +156,9 @@ const reviews = new Map(); // "runId:name" -> { url, status, files, error }
 // Answered ones are left out of the inbox for a while so nobody answers twice.
 const ANSWERED_HIDE_MS = 120000;
 const answeredAt = new Map(); // "runId:name" -> time sent
+// Open Plannotator processes, stopped when the Console stops so none is left running.
+const children = new Set();
+for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => { for (const c of children) c.kill(); process.exit(0); });
 
 // A run's project and files, found by looking for its folder in the known projects.
 // (`t3 workflow show` cuts long step results short, so the setup step's result cannot be parsed.)
@@ -193,10 +212,15 @@ async function answer(runId, name, value) {
 
 // Opens the plan (and mockups) of an approval question in Plannotator. When the person decides there,
 // the decision becomes the question's answer: Approve, or Revise with the inline notes as the reason.
-async function startReview(runId, name) {
+const startingReviews = new Map(); // "runId:name" -> promise, so two requests at once share one Plannotator
+function startReview(runId, name) {
   const key = `${runId}:${name}`;
   const open = reviews.get(key);
-  if (open?.status === "open") return open;
+  if (open?.status === "open") return Promise.resolve(open);
+  if (!startingReviews.has(key)) startingReviews.set(key, openReview(runId, name, key).finally(() => startingReviews.delete(key)));
+  return startingReviews.get(key);
+}
+async function openReview(runId, name, key) {
   const question = (await t3json(["workflow", "questions"])).find((q) => q.runId === runId && q.name === name);
   need(question, "that question is no longer open", 404);
   const data = question.request?.data ?? {};
@@ -224,9 +248,16 @@ async function startReview(runId, name) {
     child.stdout.on("data", (c) => { out += c; seen(c); });
     child.stderr.on("data", seen);
     child.on("error", (e) => { review.status = "failed"; review.error = e.code === "ENOENT" ? "Plannotator is not installed" : e.message; fail(new Fail(500, review.error)); });
-    setTimeout(() => fail(new Fail(504, "Plannotator did not start in 20 seconds")), 20000).unref();
+    setTimeout(() => {
+      if (review.status !== "starting") return;
+      review.status = "failed"; review.error = "Plannotator did not start in 20 seconds";
+      child.kill(); fail(new Fail(504, review.error));
+    }, 20000).unref();
   });
+  children.add(child);
   child.on("close", async () => {
+    children.delete(child);
+    if (review.status === "failed") return;
     const result = parseGateOutput(out);
     const value = fromPlannotator(result);
     try {
@@ -301,12 +332,19 @@ const routes = {
     const error = validateConfig(b.effective ?? {});
     need(!error, error);
     const inherits = b.inherits || null;
-    if (inherits) { need(validName(inherits) && inherits !== b.name && existsSync(harnessFile(inherits)), "unknown parent harness"); }
+    need(!(b.create && existsSync(harnessFile(b.name))), `a harness named "${b.name}" already exists`);
+    if (inherits) {
+      need(validName(inherits) && inherits !== b.name && existsSync(harnessFile(inherits)), "unknown parent harness");
+      // Walk up from the parent: reaching this harness again would be a loop, and the file must not be written.
+      for (let up = inherits, seen = new Set(); up; up = readJson(harnessFile(up)).inherits) {
+        need(up !== b.name && !seen.has(up), `"${b.name}" cannot follow "${inherits}": that would be a loop`);
+        seen.add(up);
+      }
+    }
     const { description: _d, inherits: _i, ...effective } = b.effective;
     const own = inherits ? diff(loadHarness(inherits), effective) : effective;
     const file = { ...(b.description ? { description: String(b.description) } : {}), ...(inherits ? { inherits } : {}), ...own };
     writeJson(harnessFile(b.name), file);
-    loadHarness(b.name); // throws on an inherits loop
     return { saved: b.name };
   },
   "PUT /api/project": async (_q, b) => {
@@ -331,7 +369,7 @@ const routes = {
   "POST /api/prompt/reset": async (_q, b) => {
     need(PROMPTS.includes(b.name), "unknown prompt");
     const file = promptFile(b.name, await projectPath(b.project));
-    if (existsSync(file)) renameSync(file, `${file}.removed-${new Date().toISOString().slice(0, 10)}`);
+    if (existsSync(file)) renameSync(file, `${file}.removed-${new Date().toISOString().replace(/[:.]/g, "-")}`);
     return { ok: true };
   },
 };

@@ -12,8 +12,8 @@ It is for people who already use T3 Code with more than one agent (Claude, Codex
 | A clarifying question where several options can apply | Picking between mockup directions |
 | ![Harness settings](docs/screenshots/harness.png) | ![Prompt editor in dark mode](docs/screenshots/prompts-dark.png) |
 | Model, effort and permission mode for each step | The prompt for each step |
-| ![Plan review in Plannotator](docs/screenshots/plan-review.png) | ![The Console at phone width](docs/screenshots/harness-phone.png) |
-| Inline comments on the plan, opened from the Console | Phone width |
+| ![A review in Plannotator with a note pinned to a mockup heading](docs/screenshots/plan-review.png) | ![The Console at phone width](docs/screenshots/harness-phone.png) |
+| A note pinned to a mockup, next to a comment on a line of the plan | Phone width |
 
 ## What it does
 
