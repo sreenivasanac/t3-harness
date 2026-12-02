@@ -15,6 +15,7 @@ Rules:
 - Write only what you verified in this run and what will still be true next time. No task-specific detail, no status, no praise.
 - Read each file first. Merge with what is there: correct a line that turned out wrong, delete one that is stale, do not repeat one that is already there.
 - One fact per bullet, with the date (`{{date}}`) in brackets at its end. Name files and commands exactly.
+- An answer marked "auto-answered by autopilot" was picked by the harness, not by the owner. It is not a preference: leave it out of `preferences.md`.
 - Never write a secret, a token, a password or the contents of an `.env` file. Name the key, not its value.
 - If this run taught nothing durable for a file, leave that file unchanged.
 

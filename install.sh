@@ -1,7 +1,8 @@
 #!/bin/sh
 # Installs the harness into T3 Code's folders.
 #   - the workflow file is replaced (the old one is kept beside it as harness.ts.bak-<date> if it differs)
-#   - harness presets and prompts are copied only where you have none, so your edits are never overwritten
+#   - harness presets and prompts are copied where you have none. One that differs from this repo's version is
+#     kept and listed; UPDATE=1 replaces those too, keeping each old file beside it as <file>.bak-<date>
 #   - the skill and the `t3-harness-console` command are linked, so `git pull` updates them
 set -eu
 REPO=$(cd "$(dirname "$0")" && pwd)
@@ -32,10 +33,15 @@ fi
 cp "$REPO/workflow/harness.ts" "$target"
 echo "workflow   $target"
 
+differs=0
 for kind in harnesses prompts; do
   for f in "$REPO/harness/$kind"/*.*; do
     dest="$HARNESS_HOME/$kind/$(basename "$f")"
-    if [ -e "$dest" ]; then echo "kept       $dest"; else cp "$f" "$dest"; echo "added      $dest"; fi
+    if [ ! -e "$dest" ]; then cp "$f" "$dest"; echo "added      $dest"
+    elif cmp -s "$f" "$dest"; then :
+    elif [ "${UPDATE:-0}" = "1" ]; then cp "$dest" "$dest.bak-$(date +%Y%m%d-%H%M%S)"; cp "$f" "$dest"; echo "updated    $dest"
+    else echo "differs    $dest (yours is kept; UPDATE=1 ./install.sh replaces it and keeps a backup)"; differs=1
+    fi
   done
 done
 
@@ -52,4 +58,5 @@ echo "command    $BIN_DIR/t3-harness-console"
 
 command -v t3 >/dev/null 2>&1 || echo "note: the t3 command was not found; install T3 Code's CLI (T3 Code > Settings, or 't3 install')."
 command -v plannotator >/dev/null 2>&1 || echo "note: plannotator was not found; inline plan and mockup reviews need it (https://github.com/backnotprop/plannotator). Everything else works without it."
+[ "$differs" = "1" ] && echo "note: a new version of the workflow may need the newer prompts and presets listed as 'differs' above."
 echo "Done. Run: t3-harness-console"

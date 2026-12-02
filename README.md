@@ -74,7 +74,7 @@ t3-harness-console
 
 `install.sh` refuses to replace the workflow while a harness run is unfinished, because a run keeps the version it started with. Finish or cancel those runs first, or set `FORCE=1`.
 
-`install.sh` copies the workflow to `~/.t3/workflows/`, adds the harness presets and prompts to `~/.t3/harness/` where you have none (it never overwrites yours), and links the skill and the `t3-harness-console` command.
+`install.sh` copies the workflow to `~/.t3/workflows/`, adds the harness presets and prompts to `~/.t3/harness/` where you have none, and links the skill and the `t3-harness-console` command. A preset or prompt of yours that differs from this repo's version is kept and listed; after an upgrade, `UPDATE=1 ./install.sh` replaces those and keeps each old file as a backup beside it.
 
 `t3-harness-console` prints a link with an access token. Open it once, in T3 Code's browser panel or any browser.
 
