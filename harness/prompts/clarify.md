@@ -4,6 +4,11 @@ You have just explored the project for this task. Before anyone plans, find wher
 
 Ask only what you cannot settle from the task, the code, the project's AGENTS.md or a sensible default. A question whose answer would not change the plan is noise: take the default and say so in `assumptions`.
 
+Write every question for the owner, who has not read the code and is deciding from a card on a phone:
+- Use plain words. No file names, function names or internal terms in the question or the option labels; put a file name in `why` only if the owner needs it.
+- Say what the owner would see or get with each option, and what it costs (time, a reinstall, less accurate results), not how it would be built.
+- If a question only makes sense after an explanation, put that explanation in one sentence at the start of `why`.
+
 Return:
 - `questions`: at most 8, most important first. Each has
   - `question`: one short sentence ending in a question mark,

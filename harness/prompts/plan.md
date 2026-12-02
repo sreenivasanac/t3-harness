@@ -28,6 +28,8 @@ Do not include a task breakdown. Cover the approach and the decisions, with sect
 
 Do not ask again what the owner already answered in the clarifying questions.
 
+Write each decision for the owner, who has not read the code: plain words, what they would see or get with each option and what it costs, no file or function names in the question or the option labels.
+
 Decisions: when a choice is really the owner's (product scope, UX, cost, vendor, anything hard to undo), do not guess. Return it in `decisions` (at most 6 per version) with a short reason and 2 to 4 options, one marked recommended. Choices with a clear default: take the default, state it in the plan, and do not ask.
 
 Return the plan path, a summary of at most 200 words, whether the task has a user interface (`hasUi`), and the decisions.
