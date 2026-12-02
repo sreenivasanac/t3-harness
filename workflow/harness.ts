@@ -104,6 +104,7 @@ const words = (s) => new Set(s.toLowerCase().match(/[a-z0-9]{3,}/g) ?? []);
 function sameFinding(a, b) {
   const file = (x) => (x.file ?? "").replace(/:\d+.*$/, "");
   if (file(a) !== file(b)) return false;
+  if (a.summary.trim().toLowerCase() === b.summary.trim().toLowerCase()) return true; // also covers text with no Latin words
   const wa = words(a.summary);
   const wb = words(b.summary);
   const shared = [...wa].filter((w) => wb.has(w)).length;
@@ -481,8 +482,14 @@ workflow(
 
     // 6b. Out-of-scope findings: the owner decides about each one. "Fix now" goes to the builder before
     // CodeRabbit runs; "save" goes to the project's follow-ups file, which the Console can start a run from.
+    // A second report that looks like one already listed is folded into it, wording kept, so a wrong match
+    // still shows the owner both texts instead of dropping one.
     const items = [];
-    for (const s of scope) if (!items.some((it) => sameFinding(it, s))) items.push(s);
+    for (const s of scope) {
+      const match = items.find((it) => sameFinding(it, s));
+      if (!match) items.push({ ...s });
+      else if (match.summary !== s.summary) match.why = `${match.why}\nAlso reported as: ${s.summary}`;
+    }
     items.splice(MAX_SCOPE_ITEMS);
     const scopeLog = [];
     const fixNow = [];
@@ -504,7 +511,7 @@ workflow(
         if (Option.isSome(answer)) choice = answer.value.choice;
       }
       (choice === "Fix now" ? fixNow : choice === "Ignore" ? [] : saved).push(item);
-      scopeLog.push(`- ${item.summary}${item.file ? ` (${item.file})` : ""}: ${choice}`);
+      scopeLog.push(`- ${item.summary}${item.file ? ` (${item.file})` : ""}: ${choice}${autopilot ? " (auto-answered by autopilot, not the owner's choice)" : ""}`);
     }
     if (fixNow.length > 0) yield* fix("fix-scope", "problems outside the task that the owner chose to fix now", JSON.stringify(fixNow, null, 2));
     if (saved.length > 0) {

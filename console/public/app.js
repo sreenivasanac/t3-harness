@@ -198,8 +198,8 @@ async function viewNew() {
   let loads = 0; // a slow reply for a project picked earlier must not overwrite the current one
   const load = async () => {
     error.textContent = ""; note.textContent = "";
-    if (!current()) return;
-    const mine = ++loads, project = current();
+    const mine = ++loads, project = current(); // counted before the empty check, so "Another folder…" also cancels a pending load
+    if (!project) return;
     try {
       const p = await api("GET", `/api/project?path=${encodeURIComponent(project)}`);
       const follow = await api("GET", `/api/followups?project=${encodeURIComponent(project)}`);
