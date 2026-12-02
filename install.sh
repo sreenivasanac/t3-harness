@@ -1,0 +1,39 @@
+#!/bin/sh
+# Installs the harness into T3 Code's folders.
+#   - the workflow file is replaced (the old one is kept beside it as harness.ts.bak-<date> if it differs)
+#   - harness presets and prompts are copied only where you have none, so your edits are never overwritten
+#   - the skill and the `t3-harness-console` command are linked, so `git pull` updates them
+set -eu
+REPO=$(cd "$(dirname "$0")" && pwd)
+T3_HOME="${T3CODE_HOME:-$HOME/.t3}"
+HARNESS_HOME="$T3_HOME/harness"
+BIN_DIR="${BIN_DIR:-$HOME/.local/bin}"
+if [ -d "$HOME/.agents/skills" ]; then SKILLS="$HOME/.agents/skills"; else SKILLS="$HOME/.claude/skills"; fi
+
+mkdir -p "$T3_HOME/workflows" "$HARNESS_HOME/harnesses" "$HARNESS_HOME/prompts" "$BIN_DIR" "$SKILLS"
+
+target="$T3_HOME/workflows/harness.ts"
+if [ -f "$target" ] && ! cmp -s "$target" "$REPO/workflow/harness.ts"; then
+  cp "$target" "$target.bak-$(date +%Y%m%d-%H%M%S)"
+fi
+cp "$REPO/workflow/harness.ts" "$target"
+echo "workflow   $target"
+
+for kind in harnesses prompts; do
+  for f in "$REPO/harness/$kind"/*; do
+    dest="$HARNESS_HOME/$kind/$(basename "$f")"
+    if [ -e "$dest" ]; then echo "kept       $dest"; else cp "$f" "$dest"; echo "added      $dest"; fi
+  done
+done
+
+if [ -e "$SKILLS/t3-harness" ] && [ ! -L "$SKILLS/t3-harness" ]; then
+  echo "kept       $SKILLS/t3-harness (a folder of yours, not replaced)"
+else
+  ln -sfn "$REPO/skill/t3-harness" "$SKILLS/t3-harness"; echo "skill      $SKILLS/t3-harness"
+fi
+ln -sfn "$REPO/bin/t3-harness-console" "$BIN_DIR/t3-harness-console"
+echo "command    $BIN_DIR/t3-harness-console"
+
+command -v t3 >/dev/null 2>&1 || echo "note: the t3 command was not found; install T3 Code's CLI (T3 Code > Settings, or 't3 install')."
+command -v plannotator >/dev/null 2>&1 || echo "note: plannotator was not found; inline plan and mockup reviews need it (https://github.com/backnotprop/plannotator). Everything else works without it."
+echo "Done. Run: t3-harness-console"

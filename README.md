@@ -1,0 +1,122 @@
+# t3-harness
+
+A multi-model coding harness for [T3 Code](https://github.com/pingdotgg/t3code), with a local page to run it from. One workflow takes a task through explore, clarifying questions, a written plan, HTML mockups, build, review by a different vendor's model, browser testing, CodeRabbit and a pull request. You choose the model for each step and answer its questions as it goes.
+
+It is for people who already use T3 Code with more than one agent (Claude, Codex, Grok, Antigravity) and want each step done by the model that is best at it.
+
+## Screenshots
+
+| | |
+|---|---|
+| ![Needs you: a multi-select clarifying question](docs/screenshots/inbox-multi.png) | ![Mockup options side by side](docs/screenshots/inbox-variant.png) |
+| A clarifying question where several options can apply | Picking between mockup directions |
+| ![Harness settings](docs/screenshots/harness.png) | ![Prompt editor in dark mode](docs/screenshots/prompts-dark.png) |
+| Model, effort and permission mode for each step | The prompt for each step |
+| ![Plan review in Plannotator](docs/screenshots/plan-review.png) | ![The Console at phone width](docs/screenshots/harness-phone.png) |
+| Inline comments on the plan, opened from the Console | Phone width |
+
+## What it does
+
+**The workflow** (`workflow/harness.ts`, a T3 Code workflow):
+
+1. **Explore** the project, read-only.
+2. **Ask clarifying questions** where the task is ambiguous: product, design or technical. Each has options, a recommended one, and room for your own answer.
+3. **Plan.** A written technical plan with versions checked against the registry, a UI state matrix, test strategy, running cost and risks. Choices that are yours come back as decision cards.
+4. **Mockups** for work with a UI: static HTML for each screen, state and width, with two or three directions where there is a real visual choice. You pick one.
+5. **Approval.** Approve, or send notes and get the next plan version.
+6. **Build** in its own git worktree.
+7. **Review** by another model in a fresh worktree; findings go back to the builder, for up to three rounds.
+8. **Simplify**, then **test** in a real browser, with failures going back to the builder.
+9. **CodeRabbit**, then a **pull request** once you say so.
+
+Each step's model, reasoning effort and permission mode are settings, as are which stages run and how many rounds the loops get. A harness is a JSON file; `quick` inherits from `full` and switches most stages off. A project can pick its harness and override any part of it.
+
+**The Harness Console** (`console/`, plain Node and one HTML page, no dependencies):
+
+- **Needs you:** every open workflow question, with checkboxes when several options can apply.
+- **Mockup options** shown side by side in sandboxed frames.
+- **Plan and mockup review with inline comments**, through [Plannotator](https://github.com/backnotprop/plannotator): select lines of the plan, pin notes on a mockup, then Approve or Send feedback. The Console passes the result to the run.
+- **New run:** project, task, harness, branch, and optionally an existing thread to explore in.
+- **Harnesses:** a table of steps with provider, model, effort and permission mode, read from T3's own model lists.
+- **Prompts:** an editor for each step's prompt, shared or per project.
+
+Questions also appear in T3 Code's own "Needs you" list, on desktop and phone, so the Console is optional for answering.
+
+## Status
+
+Checked on macOS with T3 Code 0.1.13 and Plannotator 0.29.15:
+
+- Two full runs of the workflow (a `quick` one and a `full` one) on demo projects, including decision cards, a plan revision, a review that found a real bug and a test that found another.
+- The Console in Chromium at 1440 px and 390 px, light and dark: answering single and multi-select questions, picking a mockup option, starting a review, editing a harness and a prompt.
+- `node --test console/test.mjs` covers answer formatting, harness diffs, validation and the file-access check.
+
+Not checked: Windows and Linux; T3 Code versions other than 0.1.13; the `auto-accept-edits` and `approval-required` permission modes in a full run.
+
+Known limits:
+
+- T3 Code workflow questions take one choice. A multi-select answer is sent as the choice `Several` with the picked options in its reason. `docs/upstream-issue-draft.md` is the feature request for native support.
+- The Console reads T3's project list from its SQLite database, read-only. If that schema changes, the project picker goes empty and you type the folder path instead.
+
+## Quick start
+
+Needs T3 Code with its `t3` command, Node 24 or newer, and git. Plannotator is optional (inline reviews only).
+
+```sh
+git clone https://github.com/sreenivasanac/t3-harness
+cd t3-harness
+./install.sh
+t3-harness-console
+```
+
+`install.sh` copies the workflow to `~/.t3/workflows/`, adds the harness presets and prompts to `~/.t3/harness/` where you have none (it never overwrites yours), and links the skill and the `t3-harness-console` command.
+
+`t3-harness-console` prints a link with an access token. Open it once, in T3 Code's browser panel or any browser.
+
+To start a run without the Console:
+
+```sh
+t3 workflow start harness --input '{"project":"/abs/path/to/project","task":"What to build"}' --key my-project-$(date +%s)
+```
+
+The harness presets name models that exist on the author's machine (`claude-opus-5-5`, `gpt-6.2-astra` and others). Open **Harnesses** in the Console and pick the ones your T3 Code lists.
+
+## Layout
+
+```
+workflow/harness.ts      the T3 Code workflow
+harness/harnesses/       full.json, quick.json
+harness/prompts/         one Markdown prompt per step; common.md is prepended to each
+console/server.mjs       the Console's server (Node, no dependencies)
+console/public/          the page: index.html, app.css, app.js, shared.mjs
+console/test.mjs         checks for the shared logic
+skill/t3-harness/        a skill so agents can start and answer runs
+bin/t3-harness-console   the launcher
+install.sh
+DESIGN.md                the Console's design rules
+```
+
+Where things live once installed:
+
+| What | Where |
+|---|---|
+| Harness settings | `~/.t3/harness/harnesses/<name>.json` |
+| Prompts | `~/.t3/harness/prompts/<step>.md` |
+| A project's own harness choice and overrides | `<project>/.t3/harness.json` |
+| A project's own prompts | `<project>/.t3/harness/prompts/<step>.md` |
+| A run's plans, mockups, notes and test reports | `<project>/.t3/harness/runs/<run id>/`, kept out of git through `.git/info/exclude` |
+
+## How it runs
+
+Nothing is deployed. The workflow runs inside your T3 Code server, and the Console is a process on your machine, bound to `127.0.0.1:4317` (`HARNESS_CONSOLE_PORT` changes the port).
+
+## Data
+
+- The Console sends nothing off the machine. It runs the `t3` command, reads and writes the files in the table above, and reads T3 Code's database read-only for the project list.
+- It serves files only from projects' `.t3/harness/runs/` folders, and serves mockups with a sandbox policy so agent-written HTML cannot call the Console.
+- Access needs the token in `~/.t3/harness/console-token` (set as a cookie on first open). Requests with another `Host` or `Origin` are refused.
+- Plannotator is started with sharing, telemetry, its web reader and its AI helper switched off.
+- The agents themselves send your code to whichever model providers you chose in T3 Code.
+
+## Credits and licence
+
+MIT. Built on [T3 Code](https://github.com/pingdotgg/t3code) workflows. Inline review is [Plannotator](https://github.com/backnotprop/plannotator) (MIT or Apache-2.0), run as a separate program. The flow follows the explore, plan, design, build, review, test shape of Vorflux.

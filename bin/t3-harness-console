@@ -1,0 +1,3 @@
+#!/usr/bin/env node
+// Starts the Harness Console. Node resolves this file's real path, so it works through a symlink in ~/.local/bin.
+import "../console/server.mjs";

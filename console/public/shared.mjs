@@ -1,0 +1,97 @@
+// Pure helpers shared by the Console's server and page: no I/O and no Node imports,
+// so the browser loads this same file and `node --test console/test.mjs` covers it.
+
+export const ROLES = ["explore", "plan", "design", "build", "review", "test"];
+export const RUNTIME_MODES = ["auto", "auto-accept-edits", "approval-required", "full-access"];
+export const STAGES = ["clarify", "planApproval", "design", "simplify", "coderabbit", "pr"];
+export const LIMITS = ["planVersions", "reviewRounds", "testRounds"];
+export const PROMPTS = ["common", "explore", "clarify", "plan", "design", "build", "review", "fix", "simplify", "test", "coderabbit", "pr"];
+// T3 caps nothing we know of, but a huge reason is unreadable on a question card; the full text is saved beside the plan.
+export const MAX_REASON = 20000;
+
+// Same two-level merge as workflow/harness.ts, so the Console shows what a run will use.
+export function merge(a, b) {
+  const out = { ...a };
+  for (const [k, v] of Object.entries(b ?? {})) {
+    const both = v && a[k] && typeof v === "object" && typeof a[k] === "object" && !Array.isArray(v);
+    out[k] = both ? { ...a[k], ...v } : v;
+  }
+  return out;
+}
+
+const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
+
+// What to write to a harness (or project) file so that merge(parent, diff) gives `effective`:
+// only the keys that differ from the parent, one level deep, like merge().
+export function diff(parent, effective) {
+  const out = {};
+  for (const [k, v] of Object.entries(effective)) {
+    const p = parent?.[k];
+    if (same(p, v)) continue;
+    if (v && p && typeof v === "object" && typeof p === "object" && !Array.isArray(v)) {
+      const inner = Object.fromEntries(Object.entries(v).filter(([ik, iv]) => !same(p[ik], iv)));
+      if (Object.keys(inner).length) out[k] = inner;
+    } else out[k] = v;
+  }
+  return out;
+}
+
+// Rejects a config the workflow would fail on, with a message a person can act on.
+export function validateConfig(cfg) {
+  for (const r of ROLES) {
+    const role = cfg.roles?.[r];
+    if (!role?.instanceId || !role?.model) return `step "${r}" needs a provider and a model`;
+    if (!Array.isArray(role.options ?? [])) return `step "${r}": options must be a list`;
+    const mode = cfg.runtimeModes?.[r];
+    if (mode !== undefined && !RUNTIME_MODES.includes(mode)) return `step "${r}": unknown permission mode "${mode}"`;
+  }
+  for (const s of Object.keys(cfg.stages ?? {})) if (typeof cfg.stages[s] !== "boolean") return `stage "${s}" must be on or off`;
+  for (const l of LIMITS) {
+    const n = cfg.limits?.[l];
+    if (!Number.isInteger(n) || n < 1 || n > 20) return `limit "${l}" must be a whole number from 1 to 20`;
+  }
+  return null;
+}
+
+export const validName = (s) => typeof s === "string" && /^[a-z0-9][a-z0-9-]{0,40}$/.test(s);
+
+// Turns the Console's form state into the {choice, reason} a workflow question accepts.
+// `picked` are option labels; `other` is free text; `multi` says the question allows several;
+// `needsText` lists the choices that must come with text (Revise).
+export function toAnswer({ picked = [], other = "", multi = false, needsText = [] }) {
+  const text = other.trim();
+  if (picked.length === 0 && !text) return { error: "Pick an option or write an answer." };
+  if (picked.length === 1 && !text) return needsText.includes(picked[0]) ? { error: `Write your notes for "${picked[0]}".` } : { choice: picked[0] };
+  if (picked.length === 0) return { choice: "Other", reason: text };
+  if (!multi) return { choice: picked[0], reason: text };
+  return { choice: "Several", reason: [...picked, ...(text ? [`Also: ${text}`] : [])].join("; ") };
+}
+
+// Maps Plannotator's gate result to a workflow answer. `null` means "no answer": leave the question open.
+export function fromPlannotator(result) {
+  const feedback = typeof result?.feedback === "string" ? result.feedback.trim() : "";
+  if (result?.decision === "approved") return feedback ? { choice: "Approve", reason: clip(feedback) } : { choice: "Approve" };
+  if (result?.decision === "annotated") return feedback ? { choice: "Revise", reason: clip(feedback) } : null;
+  return null;
+}
+
+export function clip(text, pointer = "") {
+  if (text.length <= MAX_REASON) return text;
+  return `${text.slice(0, MAX_REASON)}\n\n[Cut here.${pointer ? ` The full notes are in ${pointer}.` : ""}]`;
+}
+
+// The last JSON line with a `decision` in Plannotator's stdout (it also prints banner lines).
+export function parseGateOutput(stdout) {
+  for (const line of stdout.trim().split("\n").reverse()) {
+    try {
+      const v = JSON.parse(line);
+      if (v && typeof v.decision === "string") return v;
+    } catch {}
+  }
+  return null;
+}
+
+// True when the absolute, already-resolved path `file` is one of `roots` or inside one.
+export function isInside(file, roots) {
+  return roots.some((r) => file === r || file.startsWith(r.endsWith("/") ? r : r + "/"));
+}

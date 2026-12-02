@@ -1,0 +1,310 @@
+// Harness Console page. No framework: small render functions, one per view, redrawn on navigation.
+import { toAnswer } from "/shared.mjs";
+
+const POLL_MS = 5000;
+const main = document.getElementById("main");
+let app = null; // /api/state: projects, providers, harnesses, constants
+let pollTimer = null;
+
+// ---- helpers ----
+function h(tag, attrs = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs ?? {})) {
+    if (v === false || v == null) continue;
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "class") el.className = v;
+    else if (k in el && k !== "list") el[k] = v;
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid);
+  return el;
+}
+// replaceChildren that skips null and false, so views can use `cond ? el : null`.
+function fill(el, ...kids) { Element.prototype.replaceChildren.apply(el, kids.flat().filter((k) => k != null && k !== false)); return el; }
+async function api(method, path, body) {
+  const res = await fetch(path, { method, headers: body ? { "content-type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined });
+  const data = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+  if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
+  return data;
+}
+const fileUrl = (path) => `/file?path=${encodeURIComponent(path)}`;
+function toast(text) {
+  const el = document.getElementById("toast");
+  el.textContent = text; el.hidden = false;
+  clearTimeout(toast.t); toast.t = setTimeout(() => (el.hidden = true), 4000);
+}
+// Runs `fn` with the button disabled, and shows a failure next to it instead of losing it.
+async function busy(button, errorEl, fn) {
+  button.disabled = true; if (errorEl) errorEl.textContent = "";
+  try { await fn(); } catch (e) { if (errorEl) errorEl.textContent = e.message; else toast(e.message); } finally { button.disabled = false; }
+}
+function ago(iso) {
+  const s = Math.max(0, (Date.now() - new Date(iso)) / 1000);
+  if (s < 90) return "just now";
+  if (s < 5400) return `${Math.round(s / 60)} min ago`;
+  if (s < 129600) return `${Math.round(s / 3600)} h ago`;
+  return `${Math.round(s / 86400)} d ago`;
+}
+const options = (items, selected) => items.map(([value, label]) => h("option", { value, selected: value === selected }, label));
+const shortTitle = (t) => String(t ?? "").replace(/^Harness:\s*/, "");
+function projectSelect(selected, onchange, extra = []) {
+  return h("select", { onchange: (e) => onchange(e.target.value) },
+    options([...extra, ...app.projects.map((p) => [p.path, `${p.title}  (${p.path.replace(/^\/Users\/[^/]+/, "~")})`])], selected));
+}
+
+// ---- Needs you ----
+let inboxSignature = "";
+function questionEl(q, refresh) {
+  const r = q.request, d = r.data ?? {}, multi = !!d.multiSelect, key = `${q.runId}:${q.name}`;
+  const details = (r.choiceDetails ?? r.choices.map((value) => ({ value }))).filter((c) => !["Other", "Several"].includes(c.value));
+  const needsText = details.filter((c) => c.requireReason).map((c) => c.value);
+  const freeText = r.choices.includes("Other") || needsText.length > 0;
+  const error = h("p", { class: "error", role: "alert" });
+  const text = freeText ? h("textarea", { rows: 3, placeholder: needsText.length ? "Notes for the planner (needed for Revise)" : "Other answer, or a note to go with your pick" }) : null;
+  const send = h("button", { class: "primary", type: "submit" }, "Send answer");
+
+  const form = h("form", {
+    oninput: () => (error.textContent = ""),
+    onsubmit: (e) => {
+      e.preventDefault();
+      const picked = [...form.querySelectorAll("input:checked")].map((i) => i.value);
+      const value = toAnswer({ picked, other: text?.value ?? "", multi, needsText });
+      if (value.error) return void (error.textContent = value.error);
+      busy(send, error, async () => { await api("POST", "/api/answer", { runId: q.runId, name: q.name, value }); toast(`Sent: ${value.choice}`); inboxSignature = ""; await refresh(); });
+    },
+  },
+    h("ul", { class: "options" }, details.map((c) => h("li", {}, h("label", {},
+      h("input", { type: multi ? "checkbox" : "radio", name: key, value: c.value }),
+      h("span", {}, c.value),
+      c.description ? h("span", { class: "desc" }, c.description) : null)))),
+    text ? h("label", { class: "field" }, h("span", {}, multi ? "Anything else" : needsText.length ? "Notes" : "Other answer"), text) : null,
+    h("div", { class: "row actions" }, send), error);
+
+  const extras = [];
+  // Mockup options side by side, each in a sandboxed frame.
+  const linked = (d.options ?? []).filter((o) => o.link);
+  if (r.kind === "variant" && linked.length) {
+    extras.push(h("div", { class: "frames" }, linked.map((o) => h("figure", {},
+      h("figcaption", {}, o.label, o.recommended ? h("span", { class: "muted" }, "  recommended") : null, "  ", h("a", { class: "caption", href: fileUrl(o.link), target: "_blank", rel: "noopener" }, "open full size")),
+      h("iframe", { src: fileUrl(o.link), title: o.label, sandbox: "allow-scripts", loading: "lazy" })))));
+  }
+  if (r.kind === "approval") {
+    const reviewError = h("p", { class: "error", role: "alert" });
+    const reviewLine = h("p", {});
+    const showReview = (rv) => {
+      fill(reviewLine, ...(rv?.status === "open"
+        ? ["Review is open: ", h("a", { href: rv.url, target: "_blank", rel: "noopener" }, "go to the review"), `. Approve or send feedback there and this question is answered (${rv.files} file${rv.files === 1 ? "" : "s"}).`]
+        : rv?.status === "failed" ? [h("span", { class: "error" }, `Review failed: ${rv.error}`)] : []));
+    };
+    showReview(q.review);
+    const open = h("button", { type: "button", onclick: () => busy(open, reviewError, async () => { const { review } = await api("POST", "/api/review", { runId: q.runId, name: q.name }); showReview(review); window.open(review.url, "_blank", "noopener"); }) },
+      "Review with inline comments");
+    extras.push(
+      d.summary ? h("p", { class: "summary" }, d.summary) : null,
+      h("div", { class: "row" }, open,
+        d.plan ? h("a", { href: fileUrl(d.plan), target: "_blank", rel: "noopener" }, "Plan file") : null,
+        d.mockups ? h("a", { href: fileUrl(d.mockups), target: "_blank", rel: "noopener" }, "All mockups") : null),
+      reviewLine, reviewError,
+      h("p", { class: "caption" }, "Or answer here without inline comments:"));
+  }
+  return h("section", { class: "question" },
+    h("h2", {}, r.title),
+    d.why ? h("p", { class: "muted" }, d.why) : null,
+    h("p", { class: "caption" }, [d.area, multi ? "pick any that apply" : null, q.name, ago(q.askedAt)].filter(Boolean).join(" · ")),
+    extras, form);
+}
+async function viewInbox() {
+  const list = h("div", {}, h("p", { class: "muted" }, "Loading…"));
+  fill(main, h("h1", {}, "Needs you"), h("p", { class: "lede" }, "Questions your harness runs are waiting on. They also appear in T3 Code and on your phone."), list);
+  inboxSignature = "";
+  const refresh = async () => {
+    let questions;
+    try { ({ questions } = await api("GET", "/api/inbox")); } catch (e) { return void fill(list, h("p", { class: "error" }, e.message)); }
+    setCount(questions.length);
+    // Redraw only when the set of questions changed, so a poll never wipes what is being typed.
+    const signature = questions.map((q) => `${q.runId}:${q.name}:${q.review?.status ?? ""}`).join("|");
+    if (signature === inboxSignature) return;
+    inboxSignature = signature;
+    if (!questions.length) return void fill(list, h("p", { class: "muted" }, "Nothing is waiting. A run's clarifying questions, plan approval and PR question will appear here."));
+    const groups = Map.groupBy(questions, (q) => q.runId);
+    fill(list, ...[...groups.values()].map((qs) => h("div", { class: "run-group" },
+      h("p", { class: "caption" }, shortTitle(qs[0].runTitle)), qs.map((q) => questionEl(q, refresh)))));
+  };
+  await refresh();
+  pollTimer = setInterval(refresh, POLL_MS);
+}
+function setCount(n) {
+  const el = document.getElementById("count");
+  el.hidden = n === 0; el.textContent = n; el.setAttribute("aria-label", `${n} open`);
+}
+
+// ---- Runs ----
+async function viewRuns() {
+  const detail = h("div", {});
+  const body = h("tbody", {}, h("tr", {}, h("td", { colSpan: 3, class: "muted" }, "Loading…")));
+  fill(main, h("h1", {}, "Runs"), h("p", { class: "lede" }, "The latest harness runs on this machine."),
+    h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Task"), h("th", {}, "Status"), h("th", {}, "Started"))), body)), detail);
+  const { runs } = await api("GET", "/api/runs");
+  if (!runs.length) return void fill(body, h("tr", {}, h("td", { colSpan: 3, class: "muted" }, "No runs yet. Start one under New run.")));
+  const show = async (id) => {
+    fill(detail, h("p", { class: "muted" }, "Loading…"));
+    const d = await api("GET", `/api/run?id=${id}`);
+    const live = ["running", "waiting", "paused"].includes(d.run.status);
+    const cancel = h("button", { onclick: () => confirm("Cancel this run? Its agents stop; files and branches stay.") && busy(cancel, null, async () => { await api("POST", "/api/cancel", { runId: id }); toast("Run cancelled"); location.reload(); }) }, "Cancel run");
+    fill(detail, 
+      h("h2", {}, shortTitle(d.run.title)),
+      h("p", { class: "caption mono" }, `${id}${d.project ? ` · ${d.project}` : ""}`),
+      d.files.length ? h("p", {}, "Files: ", d.files.flatMap((f, i) => [i ? ", " : "", h("a", { href: fileUrl(f.path), target: "_blank", rel: "noopener" }, f.label)])) : null,
+      h("ul", { class: "list" }, d.steps.map((s) => h("li", { class: "row" }, h("span", { class: `status-${s.status}`, style: "width:88px" }, s.status), h("span", { class: "mono" }, s.name), s.detail ? h("span", { class: "muted" }, s.detail) : null))),
+      live ? h("div", { class: "actions" }, cancel) : null);
+    detail.scrollIntoView({ block: "nearest" });
+  };
+  fill(body, ...runs.map((r) => h("tr", { class: "pick", tabIndex: 0, onclick: () => show(r.runId), onkeydown: (e) => e.key === "Enter" && show(r.runId) },
+    h("td", {}, shortTitle(r.title)), h("td", { class: `status-${r.status}` }, r.status, r.detail ? h("span", { class: "muted" }, `  ${r.detail}`) : null), h("td", { class: "num muted" }, ago(r.startedAt)))));
+}
+
+// ---- New run ----
+async function viewNew() {
+  const error = h("p", { class: "error", role: "alert" });
+  const path = h("input", { type: "text", placeholder: "/path/to/project", hidden: true, "aria-label": "Project folder" });
+  const harness = h("select", {}), branch = h("select", {}), thread = h("select", {});
+  const task = h("textarea", { rows: 6, required: true, placeholder: "What should be built or changed? Requirements, constraints, anything the agents should know." });
+  const note = h("p", { class: "caption" });
+  const start = h("button", { class: "primary", type: "submit" }, "Start run");
+  const current = () => (picker.value === "" ? path.value.trim() : picker.value);
+  const load = async () => {
+    error.textContent = ""; note.textContent = "";
+    if (!current()) return;
+    try {
+      const p = await api("GET", `/api/project?path=${encodeURIComponent(current())}`);
+      fill(harness, ...options(app.harnesses.map((n) => [n, n]), p.harness));
+      fill(branch, ...options(p.branches.map((b) => [b, b === p.current ? `${b} (checked out)` : b]), p.current));
+      fill(thread, ...options([["", "A new thread"], ...p.threads.map((t) => [t.id, t.title])], ""));
+      note.textContent = p.isGit ? "" : "This folder is not a git repository yet: the build step needs one (git init and a first commit).";
+    } catch (e) { error.textContent = e.message; }
+  };
+  const picker = projectSelect(app.projects[0]?.path ?? "", (v) => { path.hidden = v !== ""; load(); }, [["", "Another folder…"]]);
+  path.addEventListener("change", load);
+  if (!app.projects.length) path.hidden = false;
+  fill(main, h("h1", {}, "New run"), h("p", { class: "lede" }, "Starts the harness on one project. Questions it asks appear under Needs you."),
+    h("form", { onsubmit: (e) => { e.preventDefault(); busy(start, error, async () => {
+      await api("POST", "/api/start", { project: current(), task: task.value, harness: harness.value, baseRef: branch.value || undefined, thread: thread.value || undefined });
+      toast("Run started"); location.hash = "#runs";
+    }); } },
+      h("label", { class: "field" }, h("span", {}, "Project"), h("div", { class: "row" }, picker, path)), note,
+      h("label", { class: "field" }, h("span", {}, "Task"), task),
+      h("div", { class: "row" },
+        h("label", { class: "field" }, h("span", {}, "Harness"), harness),
+        h("label", { class: "field" }, h("span", {}, "Branch to build from"), branch),
+        h("label", { class: "field" }, h("span", {}, "Explore in"), thread)),
+      h("div", { class: "row actions" }, start), error));
+  await load();
+}
+
+// ---- Harnesses ----
+async function viewHarness() {
+  const C = app.constants;
+  let scope = { kind: "harness", name: app.harnesses.includes("full") ? "full" : app.harnesses[0] };
+  let cfg = null, meta = {};
+  const editor = h("div", {}), error = h("p", { class: "error", role: "alert" });
+  const provider = (id) => app.providers.find((p) => p.instanceId === id);
+  const model = (role) => provider(role.instanceId)?.models.find((m) => m.slug === role.model);
+  const optionValue = (role, id) => (role.options ?? []).find((o) => o.id === id)?.value ?? "";
+  const setOption = (role, id, value) => { role.options = [...(role.options ?? []).filter((o) => o.id !== id), ...(value ? [{ id, value }] : [])]; };
+
+  const draw = () => {
+    const rows = C.ROLES.map((r) => {
+      const role = cfg.roles[r], p = provider(role.instanceId), m = model(role);
+      const known = p?.models.some((x) => x.slug === role.model);
+      return h("tr", {},
+        h("td", {}, h("strong", {}, r)),
+        h("td", {}, h("select", { "aria-label": `${r} provider`, onchange: (e) => { const np = provider(e.target.value); cfg.roles[r] = { instanceId: np.instanceId, model: np.models[0]?.slug ?? "", options: [] }; draw(); } },
+          options([...(p ? [] : [[role.instanceId, `${role.instanceId} (not available)`]]), ...app.providers.map((x) => [x.instanceId, x.name])], role.instanceId))),
+        h("td", {}, h("select", { "aria-label": `${r} model`, onchange: (e) => { role.model = e.target.value; const ids = (model(role)?.options ?? []).map((o) => o.id); role.options = (role.options ?? []).filter((o) => ids.includes(o.id)); draw(); } },
+          options([...(known ? [] : [[role.model, `${role.model} (not listed)`]]), ...(p?.models ?? []).map((x) => [x.slug, x.name])], role.model))),
+        h("td", {}, h("div", { class: "row" }, (m?.options ?? []).filter((o) => o.values.length > 1).map((o) =>
+          h("select", { "aria-label": `${r} ${o.label}`, title: o.label, onchange: (e) => setOption(role, o.id, e.target.value) },
+            options([["", `${o.label}: default`], ...o.values.map((v) => [v.id, `${o.label}: ${v.label}`])], optionValue(role, o.id)))))),
+        h("td", {}, h("select", { "aria-label": `${r} permission mode`, onchange: (e) => (cfg.runtimeModes[r] = e.target.value) }, options(C.RUNTIME_MODES.map((x) => [x, x]), cfg.runtimeModes?.[r] ?? "auto"))));
+    });
+    const saveAs = h("input", { type: "text", placeholder: "new-harness-name", "aria-label": "New harness name" });
+    const save = h("button", { class: "primary", onclick: () => busy(save, error, async () => {
+      if (scope.kind === "harness") await api("PUT", "/api/harness", { name: scope.name, inherits: meta.inherits, description: meta.description, effective: cfg });
+      else await api("PUT", "/api/project", { path: scope.path, harness: scope.harness, effective: cfg });
+      toast("Saved. New runs use it; runs already started keep their settings.");
+    }) }, scope.kind === "harness" ? `Save "${scope.name}"` : "Save for this project");
+    const copy = h("button", { onclick: () => busy(copy, error, async () => {
+      const name = saveAs.value.trim();
+      await api("PUT", "/api/harness", { name, inherits: scope.kind === "harness" ? scope.name : scope.harness, description: "", effective: cfg });
+      app.harnesses = [...new Set([...app.harnesses, name])].sort(); scope = { kind: "harness", name }; toast(`Saved as "${name}"`); await load();
+    }) }, "Save as a new harness");
+    fill(editor, 
+      meta.inherits ? h("p", { class: "caption" }, `Follows "${meta.inherits}" wherever it is not changed here.`) : null,
+      h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["Step", "Provider", "Model", "Options", "Permission mode"].map((t) => h("th", {}, t)))), h("tbody", {}, rows))),
+      h("h2", {}, "Stages"),
+      h("div", { class: "row wide" }, C.STAGES.map((s) => h("label", { class: "row" }, h("input", { type: "checkbox", checked: !!cfg.stages?.[s], onchange: (e) => (cfg.stages[s] = e.target.checked) }), STAGE_LABELS[s] ?? s))),
+      h("h2", {}, "Loop limits"),
+      h("div", { class: "row wide" }, C.LIMITS.map((l) => h("label", { class: "row" }, LIMIT_LABELS[l] ?? l, h("input", { type: "number", min: 1, max: 20, value: cfg.limits?.[l] ?? 1, onchange: (e) => (cfg.limits[l] = Number(e.target.value)) })))),
+      h("div", { class: "row actions" }, save, saveAs, copy), error);
+  };
+  const load = async () => {
+    error.textContent = ""; fill(editor, h("p", { class: "muted" }, "Loading…"));
+    try {
+      if (scope.kind === "harness") { const d = await api("GET", `/api/harness?name=${scope.name}`); cfg = d.effective; meta = d; }
+      else { const d = await api("GET", `/api/project?path=${encodeURIComponent(scope.path)}`); cfg = d.effective; meta = {}; scope.harness = d.harness; }
+      cfg.runtimeModes ??= {}; cfg.stages ??= {}; cfg.limits ??= {};
+      drawScope(); draw();
+    } catch (e) { fill(editor, h("p", { class: "error" }, e.message)); }
+  };
+  const scopeBar = h("div", { class: "row" });
+  const drawScope = () => fill(scopeBar, 
+    h("select", { "aria-label": "What to edit", onchange: (e) => { const v = e.target.value; scope = v.startsWith("h:") ? { kind: "harness", name: v.slice(2) } : { kind: "project", path: v.slice(2) }; load(); } },
+      h("optgroup", { label: "Harness" }, options(app.harnesses.map((n) => [`h:${n}`, n]), scope.kind === "harness" ? `h:${scope.name}` : "")),
+      h("optgroup", { label: "One project's own settings" }, options(app.projects.map((p) => [`p:${p.path}`, p.title]), scope.kind === "project" ? `p:${scope.path}` : ""))),
+    scope.kind === "project" ? h("label", { class: "row" }, "based on", h("select", { onchange: async (e) => { scope.harness = e.target.value; const d = await api("GET", `/api/harness?name=${scope.harness}`); cfg = d.effective; draw(); } }, options(app.harnesses.map((n) => [n, n]), scope.harness))) : null);
+  fill(main, h("h1", {}, "Harnesses"), h("p", { class: "lede" }, "Which model, effort and permission mode each step uses, which stages run, and how many rounds the loops get."), scopeBar, editor);
+  await load();
+}
+const STAGE_LABELS = { clarify: "Clarifying questions", planApproval: "Plan approval", design: "HTML mockups", simplify: "Simplify pass", coderabbit: "CodeRabbit review", pr: "Pull request" };
+const LIMIT_LABELS = { planVersions: "Plan versions", reviewRounds: "Review rounds", testRounds: "Test rounds" };
+
+// ---- Prompts ----
+async function viewPrompts() {
+  let project = "", name = "common", prompts = [];
+  const names = h("ul", { class: "names" }), area = h("textarea", { class: "code", spellcheck: false, "aria-label": "Prompt text" });
+  const info = h("p", { class: "caption" }), error = h("p", { class: "error", role: "alert" });
+  const reset = h("button", { onclick: () => busy(reset, error, async () => { await api("POST", "/api/prompt/reset", { name, project }); toast("Back to the shared prompt"); await load(); }) }, "Use the shared prompt again");
+  const save = h("button", { class: "primary", onclick: () => busy(save, error, async () => { await api("PUT", "/api/prompt", { name, text: area.value, project: project || undefined }); toast(`Saved ${name}.md`); await load(); }) }, "Save");
+  const draw = () => {
+    const p = prompts.find((x) => x.name === name);
+    fill(names, ...prompts.map((x) => h("li", {}, h("button", { "aria-pressed": String(x.name === name), onclick: () => { name = x.name; draw(); } }, x.name, x.overridden ? " *" : ""))));
+    area.value = p.text;
+    const vars = [...new Set(p.text.match(/\{\{\w+\}\}/g) ?? [])];
+    info.textContent = [
+      name === "common" ? "Prepended to every step's prompt." : `The ${name} step's instructions.`,
+      vars.length ? `Placeholders: ${vars.join(" ")}` : null,
+      project ? (p.overridden ? "This project has its own version (marked *)." : "Shared prompt shown. Saving here creates this project's own version.") : null,
+    ].filter(Boolean).join("  ");
+    reset.hidden = !(project && p.overridden);
+  };
+  const load = async () => { ({ prompts } = await api("GET", `/api/prompts${project ? `?project=${encodeURIComponent(project)}` : ""}`)); draw(); };
+  fill(main, h("h1", {}, "Prompts"), h("p", { class: "lede" }, "What each step is told. Saved prompts apply to runs started afterwards."),
+    h("label", { class: "row" }, "Edit for", projectSelect("", (v) => { project = v; load().catch((e) => (error.textContent = e.message)); }, [["", "Every project (shared)"]])),
+    h("div", { class: "split" }, names, h("div", {}, info, area, h("div", { class: "row actions" }, save, reset), error)));
+  await load();
+}
+
+// ---- routing ----
+const VIEWS = { inbox: viewInbox, runs: viewRuns, new: viewNew, harness: viewHarness, prompts: viewPrompts };
+async function route() {
+  clearInterval(pollTimer);
+  const view = VIEWS[location.hash.slice(1)] ? location.hash.slice(1) : "inbox";
+  for (const a of document.querySelectorAll(".rail a")) a.dataset.view === view ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current");
+  try {
+    app ??= await api("GET", "/api/state");
+    await VIEWS[view]();
+  } catch (e) { fill(main, h("h1", {}, "Something went wrong"), h("p", { class: "error" }, e.message)); }
+  if (view !== "inbox") api("GET", "/api/inbox").then(({ questions }) => setCount(questions.length)).catch(() => {});
+}
+addEventListener("hashchange", route);
+route();

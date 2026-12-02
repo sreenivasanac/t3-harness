@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Harness Console</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<div class="shell">
+  <nav class="rail" aria-label="Sections">
+    <p class="brand">Harness Console</p>
+    <ul>
+      <li><a href="#inbox" data-view="inbox">Needs you <span id="count" class="count" hidden></span></a></li>
+      <li><a href="#runs" data-view="runs">Runs</a></li>
+      <li><a href="#new" data-view="new">New run</a></li>
+      <li><a href="#harness" data-view="harness">Harnesses</a></li>
+      <li><a href="#prompts" data-view="prompts">Prompts</a></li>
+    </ul>
+  </nav>
+  <main id="main" tabindex="-1"></main>
+</div>
+<p id="toast" class="toast" role="status" aria-live="polite" hidden></p>
+<script type="module" src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,86 @@
+{
+  "description": "Vorflux-style: explore, plan with decisions and approval, HTML mockups, build, cross-vendor review loop, simplify, browser test, CodeRabbit, PR.",
+  "roles": {
+    "explore": {
+      "instanceId": "claudeAgent",
+      "model": "claude-opus-5-5",
+      "options": [
+        {
+          "id": "effort",
+          "value": "medium"
+        }
+      ]
+    },
+    "plan": {
+      "instanceId": "claudeAgent",
+      "model": "claude-fable-5-2",
+      "options": [
+        {
+          "id": "effort",
+          "value": "medium"
+        }
+      ]
+    },
+    "design": {
+      "instanceId": "claudeAgent",
+      "model": "claude-opus-5-5",
+      "options": [
+        {
+          "id": "effort",
+          "value": "medium"
+        }
+      ]
+    },
+    "build": {
+      "instanceId": "claudeAgent",
+      "model": "claude-opus-5-5",
+      "options": [
+        {
+          "id": "effort",
+          "value": "medium"
+        }
+      ]
+    },
+    "review": {
+      "instanceId": "codex",
+      "model": "gpt-6.2-astra",
+      "options": [
+        {
+          "id": "reasoningEffort",
+          "value": "high"
+        }
+      ]
+    },
+    "test": {
+      "instanceId": "codex",
+      "model": "gpt-6.2-sol",
+      "options": [
+        {
+          "id": "reasoningEffort",
+          "value": "high"
+        }
+      ]
+    }
+  },
+  "runtimeModes": {
+    "explore": "auto",
+    "plan": "auto",
+    "design": "auto",
+    "build": "auto",
+    "review": "auto",
+    "test": "full-access"
+  },
+  "stages": {
+    "planApproval": true,
+    "design": true,
+    "simplify": true,
+    "coderabbit": true,
+    "pr": true,
+    "clarify": true
+  },
+  "limits": {
+    "planVersions": 6,
+    "reviewRounds": 3,
+    "testRounds": 2
+  }
+}

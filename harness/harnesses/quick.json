@@ -1,0 +1,17 @@
+{
+  "description": "Small changes: explore, plan without approval or mockups, build, one cross-vendor review loop, test. Branch stays local.",
+  "inherits": "full",
+  "stages": {
+    "planApproval": false,
+    "design": false,
+    "simplify": false,
+    "coderabbit": false,
+    "pr": false,
+    "clarify": false
+  },
+  "limits": {
+    "planVersions": 1,
+    "reviewRounds": 2,
+    "testRounds": 1
+  }
+}
