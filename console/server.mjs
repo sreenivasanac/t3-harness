@@ -247,6 +247,12 @@ async function openReview(runId, name, key) {
     };
     child.stdout.on("data", (c) => { out += c; seen(c); });
     child.stderr.on("data", seen);
+    // Plannotator ending before it is ready (a crash, a bad file) must answer the request, not leave it waiting.
+    child.on("close", (code) => {
+      if (review.status !== "starting") return;
+      review.status = "failed"; review.error = `Plannotator stopped while starting (exit ${code})`;
+      fail(new Fail(500, review.error));
+    });
     child.on("error", (e) => { review.status = "failed"; review.error = e.code === "ENOENT" ? "Plannotator is not installed" : e.message; fail(new Fail(500, review.error)); });
     setTimeout(() => {
       if (review.status !== "starting") return;

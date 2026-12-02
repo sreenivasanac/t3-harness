@@ -117,9 +117,12 @@ async function viewInbox() {
   const list = h("div", {}, h("p", { class: "muted" }, "Loading…"));
   fill(main, h("h1", {}, "Needs you"), h("p", { class: "lede" }, "Questions your harness runs are waiting on. They also appear in T3 Code and on your phone."), list);
   inboxSignature = "";
+  let loading = false; // one refresh at a time, so a slow reply never lands after a newer one
   const refresh = async () => {
+    if (loading) return;
+    loading = true;
     let questions;
-    try { ({ questions } = await api("GET", "/api/inbox")); } catch (e) { return void fill(list, h("p", { class: "error" }, e.message)); }
+    try { ({ questions } = await api("GET", "/api/inbox")); } catch (e) { return void fill(list, h("p", { class: "error" }, e.message)); } finally { loading = false; }
     setCount(questions.length);
     // Redraw only when the set of questions changed, so a poll never wipes what is being typed.
     const signature = questions.map((q) => `${q.runId}:${q.name}:${q.review?.status ?? ""}`).join("|");
