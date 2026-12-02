@@ -97,6 +97,19 @@ function saveFollowUps(project, runId, date, items) {
   return { saved: items.length, file };
 }
 
+// Two reports of one problem, usually one from the reviewer and one from the tester: the same file
+// (ignoring a line number) and mostly the same words.
+// ponytail: word-overlap heuristic; have a model merge the list if this starts misjudging.
+const words = (s) => new Set(s.toLowerCase().match(/[a-z0-9]{3,}/g) ?? []);
+function sameFinding(a, b) {
+  const file = (x) => (x.file ?? "").replace(/:\d+.*$/, "");
+  if (file(a) !== file(b)) return false;
+  const wa = words(a.summary);
+  const wb = words(b.summary);
+  const shared = [...wa].filter((w) => wb.has(w)).length;
+  return shared / Math.max(1, Math.min(wa.size, wb.size)) >= 0.5;
+}
+
 const render = (tpl, vars) => tpl.replace(/\{\{(\w+)\}\}/g, (_, k) => (vars[k] === undefined ? "" : String(vars[k])));
 
 const Setup = Schema.Struct({
@@ -468,8 +481,9 @@ workflow(
 
     // 6b. Out-of-scope findings: the owner decides about each one. "Fix now" goes to the builder before
     // CodeRabbit runs; "save" goes to the project's follow-ups file, which the Console can start a run from.
-    const seen = new Set();
-    const items = scope.filter((s) => !seen.has(s.summary.toLowerCase()) && seen.add(s.summary.toLowerCase())).slice(0, MAX_SCOPE_ITEMS);
+    const items = [];
+    for (const s of scope) if (!items.some((it) => sameFinding(it, s))) items.push(s);
+    items.splice(MAX_SCOPE_ITEMS);
     const scopeLog = [];
     const fixNow = [];
     const saved = [];
