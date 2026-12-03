@@ -100,4 +100,5 @@ test("effort comes from the role's options", () => {
   assert.equal(effortOf({ options: [] }), null);
   assert.equal(effortOf({}), null);
   assert.equal(effortOf(null), null);
+  assert.equal(effortOf({ options: "high" }), null); // a malformed record must not break the run detail
 });

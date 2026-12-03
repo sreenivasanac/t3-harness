@@ -160,24 +160,34 @@ async function viewRuns() {
     h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Task"), h("th", {}, "Status"), h("th", {}, "Started"))), body)), detail);
   const { runs } = await api("GET", "/api/runs");
   if (!runs.length) return void fill(body, h("tr", {}, h("td", { colSpan: 3, class: "muted" }, "No runs yet. Start one under New run.")));
-  let openRun = null; // a reply for a run that is no longer open is dropped
+  let openRun = null; // token of the latest open: a reply for an older open, or after leaving Runs, is dropped
   const show = async (id) => {
-    clearInterval(pollTimer); openRun = id;
+    const mine = {};
+    clearInterval(pollTimer); openRun = mine;
+    const current = () => openRun === mine && detail.isConnected;
     fill(detail, h("p", { class: "muted" }, "Loading…"));
     let d;
     try { d = await api("GET", `/api/run?id=${id}`); } catch (e) {
-      if (openRun === id) fill(detail, h("p", { class: "error", role: "alert" }, `${e.message} Click the run again to retry.`));
+      if (current()) fill(detail, h("p", { class: "error", role: "alert" }, `${e.message} Click the run again to retry.`));
       return;
     }
-    if (openRun !== id) return;
+    if (!current()) return;
     const cancel = h("button", { onclick: () => confirm("Cancel this run? Its agents stop; files and branches stay.") && busy(cancel, null, async () => { await api("POST", "/api/cancel", { runId: id }); toast("Run cancelled"); location.reload(); }) }, "Cancel run");
-    const caption = h("p", { class: "caption mono" }), notes = h("div", {}), actions = h("div", { class: "actions" }, cancel);
+    const caption = h("p", { class: "caption mono" }), files = h("div", {}), notes = h("div", {}), actions = h("div", { class: "actions" }, cancel);
     const stepsBody = h("tbody", {}), rows = new Map(); // step name -> tr
     // Updates the drawn detail in place, so a refresh keeps focus and scroll and never flashes "Loading…".
     const update = (d) => {
       const live = LIVE_STATUSES.includes(d.run.status);
       const total = d.run.startedAt ? duration((d.run.endedAt ? new Date(d.run.endedAt) : Date.now()) - new Date(d.run.startedAt)) : null;
-      fill(caption, ...[id, d.project?.replace(/^\/Users\/[^/]+/, "~"), total && (live ? `${total} so far` : `took ${total}`)].filter(Boolean).flatMap((t, i) => [i ? " · " : "", h("span", { class: "seg" }, t)]));
+      // The path may wrap; the id and the time stay whole.
+      fill(caption, ...[[id, "seg"], [d.project?.replace(/^\/Users\/[^/]+/, "~"), null], [total && (live ? `${total} so far` : `took ${total}`), "seg"]]
+        .filter(([t]) => t).flatMap(([t, cls], i) => [i ? " · " : "", h("span", { class: cls }, t)]));
+      // Files appear as the run writes them (plan, mockups, test reports).
+      const fileKey = d.files.map((f) => f.path).join("\n");
+      if (files.dataset.key !== fileKey) {
+        files.dataset.key = fileKey;
+        fill(files, d.files.length ? h("p", {}, "Files: ", d.files.flatMap((f, i) => [i ? ", " : "", h("a", { href: fileUrl(f.path), target: "_blank", rel: "noopener" }, f.label)])) : null);
+      }
       fill(notes,
         d.threads === "unavailable" ? h("p", { class: "caption" }, "Could not read T3 threads, so thread links are hidden.") : null,
         !d.recorded && d.steps.some((s) => s.kind === "agent" && !s.model) ? h("p", { class: "caption" }, "This run started before settings were recorded, so steps whose thread is gone show no model.") : null);
@@ -188,25 +198,24 @@ async function viewRuns() {
         setStepCells(rows.get(s.name), s);
       }
       actions.hidden = !live;
-      if (!live) clearInterval(pollTimer);
+      if (!live && openRun === mine) clearInterval(pollTimer);
     };
     fill(detail,
       h("h2", {}, shortTitle(d.run.title)), caption,
-      d.files.length ? h("p", {}, "Files: ", d.files.flatMap((f, i) => [i ? ", " : "", h("a", { href: fileUrl(f.path), target: "_blank", rel: "noopener" }, f.label)])) : null,
-      notes,
+      files, notes,
       h("div", { class: "scroll" }, h("table", { class: "steps" },
         h("colgroup", {}, ["c-status", null, "c-model", "c-mode", "c-time", "c-thread"].map((c) => h("col", { class: c }))),
         h("thead", {}, h("tr", {}, [["Status", "nw"], ["Step"], ["Model"], ["Mode", "nw"], ["Time", "nw"], ["Thread", "nw"]].map(([t, c]) => h("th", { class: c }, t)))), stepsBody)),
       actions);
     update(d);
     detail.scrollIntoView({ block: "nearest" });
-    if (!LIVE_STATUSES.includes(d.run.status)) return;
+    if (!LIVE_STATUSES.includes(d.run.status) || !current()) return;
     let loading = false;
     pollTimer = setInterval(async () => {
       if (loading) return;
       loading = true;
       // A failed refresh keeps the table as it is and tries again on the next tick.
-      try { const next = await api("GET", `/api/run?id=${id}`); if (openRun === id && detail.isConnected) update(next); } catch {} finally { loading = false; }
+      try { const next = await api("GET", `/api/run?id=${id}`); if (current()) update(next); } catch {} finally { loading = false; }
     }, POLL_MS);
   };
   fill(body, ...runs.map((r) => h("tr", { class: "pick", tabIndex: 0, onclick: () => show(r.runId), onkeydown: (e) => e.key === "Enter" && show(r.runId) },

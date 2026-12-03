@@ -120,7 +120,7 @@ export function stepRole(name) {
 }
 
 // The effort value a harness role sets, or null when it sets none.
-export const effortOf = (role) => (role?.options ?? []).find((o) => EFFORT_OPTION.test(o?.id ?? ""))?.value ?? null;
+export const effortOf = (role) => (Array.isArray(role?.options) ? role.options : []).find((o) => EFFORT_OPTION.test(o?.id ?? ""))?.value ?? null;
 
 // A step's length for people: "under 1 s", "42 s", "3 min 05 s", "1 h 12 min".
 export function duration(ms) {
