@@ -1,6 +1,7 @@
 #!/bin/sh
 # Installs the harness into T3 Code's folders.
-#   - the workflow file is replaced (the old one is kept beside it as harness.ts.bak-<date> if it differs)
+#   - the workflow file is replaced (the old one is kept beside it as harness.ts.bak-<date> if it differs, or as
+#     harness-v<N>.ts while runs that started on it are unfinished)
 #   - harness presets and prompts are copied where you have none. One that differs from this repo's version is
 #     kept and listed; UPDATE=1 replaces those too, keeping each old file beside it as <file>.bak-<date>
 #   - the skill and the `t3-harness-console` command are linked, so `git pull` updates them
@@ -14,21 +15,36 @@ if [ -d "$HOME/.agents/skills" ]; then SKILLS="$HOME/.agents/skills"; else SKILL
 mkdir -p "$T3_HOME/workflows" "$HARNESS_HOME/harnesses" "$HARNESS_HOME/prompts" "$BIN_DIR" "$SKILLS"
 
 target="$T3_HOME/workflows/harness.ts"
-# A run resumes with the workflow version it started on, and this file defines only the newest one.
-# So the workflow is not replaced while harness runs are unfinished, unless FORCE=1.
-if [ -f "$target" ] && ! cmp -s "$target" "$REPO/workflow/harness.ts" && [ "${FORCE:-0}" != "1" ] && command -v t3 >/dev/null 2>&1; then
-  open_runs=0
-  for status in running waiting paused; do
-    n=$(t3 workflow list --status "$status" 2>/dev/null | grep -c '  harness  ' || true)
-    open_runs=$((open_runs + n))
+# T3 Code rejects a workflow file that drops a version with unfinished runs, and keeps running the old file.
+# So while harness runs are unfinished, the installed version stays beside the new one as harness-v<N>.ts:
+# those runs finish on it and new runs get the newest. A later install removes it once no run is open.
+version_of() { sed -n 's/^ *version: *\([0-9][0-9]*\),.*/\1/p' "$1" | head -1; }
+# One reading of the run list, so a run that changes state between calls is not missed. When the list cannot
+# be read (no t3 command, server not running), the state is unknown and no existing workflow file is touched.
+open_runs=unknown
+if command -v t3 >/dev/null 2>&1 && runs=$(t3 workflow list 2>/dev/null); then
+  open_runs=$(printf '%s\n' "$runs" | grep -cE '^[^ ]+ +(running|waiting|paused) +harness +' || true)
+fi
+if [ "$open_runs" = "0" ]; then
+  for old in "$T3_HOME/workflows"/harness-v[0-9]*.ts; do
+    [ -e "$old" ] && rm "$old" && echo "removed    $old (its runs are finished)"
   done
-  if [ "$open_runs" -gt 0 ]; then
-    echo "stopped    $open_runs harness run(s) are unfinished. Finish or cancel them (t3 workflow list), or run: FORCE=1 ./install.sh"
-    exit 1
-  fi
 fi
 if [ -f "$target" ] && ! cmp -s "$target" "$REPO/workflow/harness.ts"; then
-  cp "$target" "$target.bak-$(date +%Y%m%d-%H%M%S)"
+  if [ "$open_runs" = "unknown" ]; then
+    echo "stopped    Could not read the run list (is T3 Code running, and is the t3 command installed?), so the installed workflow was left as it is."
+    exit 1
+  elif [ "$open_runs" -gt 0 ]; then
+    old_version=$(version_of "$target"); new_version=$(version_of "$REPO/workflow/harness.ts")
+    if [ -z "$old_version" ] || [ "$old_version" = "$new_version" ]; then
+      echo "stopped    $open_runs harness run(s) are unfinished on version ${old_version:-?}, and the new file has the same version number. Finish or cancel them first (t3 workflow list)."
+      exit 1
+    fi
+    mv "$target" "$T3_HOME/workflows/harness-v$old_version.ts"
+    echo "kept       version $old_version as harness-v$old_version.ts for $open_runs unfinished run(s)"
+  else
+    cp "$target" "$target.bak-$(date +%Y%m%d-%H%M%S)"
+  fi
 fi
 cp "$REPO/workflow/harness.ts" "$target"
 echo "workflow   $target"
