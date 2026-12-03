@@ -119,5 +119,6 @@ textarea.code { min-height: 420px; tab-size: 2; }
   .split .names button { width: auto; }
   .scroll { overflow-x: auto; }
   .scroll table { min-width: 640px; }
+  tr.pick td { height: var(--control); } /* 44 px touch target; a table cell's height acts as its minimum */
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

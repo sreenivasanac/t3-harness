@@ -1,7 +1,7 @@
 // Run: node --test console/test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
-import { merge, diff, validateConfig, toAnswer, fromPlannotator, parseGateOutput, isInside, clip, MAX_REASON, duration, stepRole, effortOf } from "./public/shared.mjs";
+import { merge, diff, validateConfig, toAnswer, fromPlannotator, parseGateOutput, isInside, clip, MAX_REASON, duration, stepRole, effortOf, openLatest } from "./public/shared.mjs";
 import { readFileSync } from "node:fs";
 
 const full = JSON.parse(readFileSync(new URL("../harness/harnesses/full.json", import.meta.url)));
@@ -101,4 +101,39 @@ test("effort comes from the role's options", () => {
   assert.equal(effortOf({}), null);
   assert.equal(effortOf(null), null);
   assert.equal(effortOf({ options: "high" }), null); // a malformed record must not break the run detail
+});
+
+// The Runs view's open-and-poll sequence with hand-resolved replies: a stale reply must never draw or poll.
+function harness() {
+  const replies = [], s = { alive: true, polls: new Set(), drawn: [] };
+  const open = openLatest({
+    load: (id) => new Promise((ok) => replies.push({ id, ok })),
+    draw: (id) => { s.drawn.push(id); return () => {}; },
+    fail: () => {}, loading: () => {}, isLive: (d) => d.live, alive: () => s.alive,
+    startPoll: (tick) => s.polls.add(tick), stopPoll: () => s.polls.clear(),
+  });
+  return { open, replies, s };
+}
+const settle = () => new Promise((r) => setImmediate(r));
+
+test("a detail reply after leaving the view starts no poll", async () => {
+  const { open, replies, s } = harness();
+  const done = open("run-a");
+  s.alive = false; // the person left Runs while the reply was pending
+  replies[0].ok({ live: true }); await done;
+  assert.equal(s.polls.size, 0);
+  assert.deepEqual(s.drawn, []);
+});
+
+test("opening a run twice, replies in reverse order, leaves exactly one poll", async () => {
+  const { open, replies, s } = harness();
+  const first = open("run-a"), second = open("run-a");
+  replies[1].ok({ live: true }); await second;
+  replies[0].ok({ live: true }); await first;
+  assert.equal(s.polls.size, 1);
+  assert.equal(s.drawn.length, 1);
+  // The poll stops once a refresh says the run has ended.
+  const [tick] = s.polls;
+  const t = tick(); replies[2].ok({ live: false }); await t; await settle();
+  assert.equal(s.polls.size, 0);
 });

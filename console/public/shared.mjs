@@ -131,3 +131,28 @@ export function duration(ms) {
   if (s < 3600) return `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, "0")} s`;
   return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
 }
+
+// Opens a run detail: load, draw, then poll while the run is live. Only the newest open may draw or poll, and
+// none may once alive() is false (the person left the view), so a slow reply never revives an old detail.
+// Everything with side effects is passed in, so the Runs view and the tests share this one sequence.
+// draw(id, d) draws the detail and returns update(d) for later replies.
+export function openLatest({ load, draw, fail, loading, isLive, alive, startPoll, stopPoll }) {
+  let latest = null;
+  return async (id) => {
+    const mine = {};
+    latest = mine; stopPoll(); loading();
+    const current = () => latest === mine && alive();
+    let d;
+    try { d = await load(id); } catch (e) { if (current()) fail(e); return; }
+    if (!current()) return;
+    const update = draw(id, d);
+    if (!isLive(d)) return;
+    let busy = false;
+    startPoll(async () => {
+      if (busy) return;
+      busy = true;
+      // A failed refresh keeps what is drawn and tries again on the next tick.
+      try { const next = await load(id); if (current()) { update(next); if (!isLive(next)) stopPoll(); } } catch {} finally { busy = false; }
+    });
+  };
+}

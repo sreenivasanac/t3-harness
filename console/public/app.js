@@ -1,5 +1,5 @@
 // Harness Console page. No framework: small render functions, one per view, redrawn on navigation.
-import { toAnswer, duration } from "/shared.mjs";
+import { toAnswer, duration, openLatest } from "/shared.mjs";
 
 const POLL_MS = 5000;
 const LIVE_STATUSES = ["running", "waiting", "paused"];
@@ -160,18 +160,7 @@ async function viewRuns() {
     h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Task"), h("th", {}, "Status"), h("th", {}, "Started"))), body)), detail);
   const { runs } = await api("GET", "/api/runs");
   if (!runs.length) return void fill(body, h("tr", {}, h("td", { colSpan: 3, class: "muted" }, "No runs yet. Start one under New run.")));
-  let openRun = null; // token of the latest open: a reply for an older open, or after leaving Runs, is dropped
-  const show = async (id) => {
-    const mine = {};
-    clearInterval(pollTimer); openRun = mine;
-    const current = () => openRun === mine && detail.isConnected;
-    fill(detail, h("p", { class: "muted" }, "Loading…"));
-    let d;
-    try { d = await api("GET", `/api/run?id=${id}`); } catch (e) {
-      if (current()) fill(detail, h("p", { class: "error", role: "alert" }, `${e.message} Click the run again to retry.`));
-      return;
-    }
-    if (!current()) return;
+  const draw = (id, d) => {
     const cancel = h("button", { onclick: () => confirm("Cancel this run? Its agents stop; files and branches stay.") && busy(cancel, null, async () => { await api("POST", "/api/cancel", { runId: id }); toast("Run cancelled"); location.reload(); }) }, "Cancel run");
     const caption = h("p", { class: "caption mono" }), files = h("div", {}), notes = h("div", {}), actions = h("div", { class: "actions" }, cancel);
     const stepsBody = h("tbody", {}), rows = new Map(); // step name -> tr
@@ -198,7 +187,6 @@ async function viewRuns() {
         setStepCells(rows.get(s.name), s);
       }
       actions.hidden = !live;
-      if (!live && openRun === mine) clearInterval(pollTimer);
     };
     fill(detail,
       h("h2", {}, shortTitle(d.run.title)), caption,
@@ -209,15 +197,18 @@ async function viewRuns() {
       actions);
     update(d);
     detail.scrollIntoView({ block: "nearest" });
-    if (!LIVE_STATUSES.includes(d.run.status) || !current()) return;
-    let loading = false;
-    pollTimer = setInterval(async () => {
-      if (loading) return;
-      loading = true;
-      // A failed refresh keeps the table as it is and tries again on the next tick.
-      try { const next = await api("GET", `/api/run?id=${id}`); if (current()) update(next); } catch {} finally { loading = false; }
-    }, POLL_MS);
+    return update;
   };
+  const show = openLatest({
+    load: (id) => api("GET", `/api/run?id=${id}`),
+    draw,
+    fail: (e) => fill(detail, h("p", { class: "error", role: "alert" }, `${e.message} Click the run again to retry.`)),
+    loading: () => fill(detail, h("p", { class: "muted" }, "Loading…")),
+    isLive: (d) => LIVE_STATUSES.includes(d.run.status),
+    alive: () => detail.isConnected,
+    startPoll: (tick) => { pollTimer = setInterval(tick, POLL_MS); },
+    stopPoll: () => clearInterval(pollTimer),
+  });
   fill(body, ...runs.map((r) => h("tr", { class: "pick", tabIndex: 0, onclick: () => show(r.runId), onkeydown: (e) => e.key === "Enter" && show(r.runId) },
     h("td", {}, shortTitle(r.title)), h("td", { class: `status-${r.status}` }, r.status, r.detail ? h("span", { class: "muted" }, `  ${r.detail}`) : null), h("td", { class: "num muted" }, ago(r.startedAt)))));
 }
