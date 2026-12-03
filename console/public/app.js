@@ -54,7 +54,7 @@ function projectSelect(selected, onchange, extra = []) {
 }
 
 // ---- Needs you ----
-let inboxSignature = "";
+let inboxSignature = null; // null: nothing drawn yet, so an empty list still replaces "Loading…"
 function questionEl(q, refresh) {
   const r = q.request, d = r.data ?? {}, multi = !!d.multiSelect, key = `${q.runId}:${q.name}`;
   const details = (r.choiceDetails ?? r.choices.map((value) => ({ value }))).filter((c) => !["Other", "Several"].includes(c.value));
@@ -71,7 +71,7 @@ function questionEl(q, refresh) {
       const picked = [...form.querySelectorAll("input:checked")].map((i) => i.value);
       const value = toAnswer({ picked, other: text?.value ?? "", multi, needsText });
       if (value.error) return void (error.textContent = value.error);
-      busy(send, error, async () => { await api("POST", "/api/answer", { runId: q.runId, name: q.name, value }); toast(`Sent: ${value.choice}`); inboxSignature = ""; await refresh(); });
+      busy(send, error, async () => { await api("POST", "/api/answer", { runId: q.runId, name: q.name, value }); toast(`Sent: ${value.choice}`); inboxSignature = null; await refresh(); });
     },
   },
     h("ul", { class: "options" }, details.map((c) => h("li", {}, h("label", {},
@@ -127,7 +127,7 @@ function questionEl(q, refresh) {
 async function viewInbox() {
   const list = h("div", {}, h("p", { class: "muted" }, "Loading…"));
   fill(main, h("h1", {}, "Needs you"), h("p", { class: "lede" }, "Questions your harness runs are waiting on. They also appear in T3 Code and on your phone."), list);
-  inboxSignature = "";
+  inboxSignature = null;
   let loading = false; // one refresh at a time, so a slow reply never lands after a newer one
   const refresh = async () => {
     if (loading) return;
