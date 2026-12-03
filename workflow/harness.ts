@@ -32,6 +32,8 @@ const PROMPTS = ["common", "explore", "clarify", "plan", "plancheck", "design", 
 const MAX_SCOPE_ITEMS = 6;
 const DEFAULT_TEST_QUESTIONS = 2;
 const ROLES = ["explore", "plan", "design", "build", "review", "test"];
+// Written into each run folder by setup, so the Console can show a step's model and mode after its thread is gone.
+const RUN_CONFIG_FILE = "config.json";
 
 const readJson = (p) => (existsSync(p) ? JSON.parse(readFileSync(p, "utf8")) : {});
 
@@ -69,6 +71,9 @@ function setupRun(payload, runId) {
   const baseRef = payload.baseRef ?? git(project, ["rev-parse", "--abbrev-ref", "HEAD"]);
   const artifacts = join(project, ".t3", "harness", "runs", runId);
   mkdirSync(artifacts, { recursive: true });
+  // Model names and modes only: no prompts, no secrets.
+  const record = { harness, exploreThread: payload.thread ?? null, roles: config.roles, runtimeModes: config.runtimeModes ?? {} };
+  writeFileSync(join(artifacts, RUN_CONFIG_FILE), JSON.stringify(record, null, 2) + "\n");
   const memory = join(project, ".t3", "harness", "memory");
   mkdirSync(memory, { recursive: true });
   // Keep run files, memory and saved follow-ups out of git with the local exclude file (never touches tracked files).
