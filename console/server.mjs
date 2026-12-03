@@ -15,6 +15,7 @@ import { promisify } from "node:util";
 import {
   ROLES, OPTIONAL_ROLES, RUNTIME_MODES, STAGES, LIMITS, PROMPTS,
   merge, diff, validateConfig, validName, fromPlannotator, parseGateOutput, isInside, clip,
+  EFFORT_OPTION, stepRole, effortOf,
 } from "./public/shared.mjs";
 
 // ---- configuration (everything tunable in one place) ----
@@ -30,6 +31,7 @@ const EXTRA_PROJECTS_FILE = join(HARNESS_HOME, "console-projects.json"); // fold
 const PUBLIC = join(dirname(fileURLToPath(import.meta.url)), "public");
 const MAX_BODY = 2 * 1024 * 1024;
 const MAX_REVIEW_FILES = 40;
+const RUN_CONFIG_FILE = "config.json"; // a run's roles and modes, written by the workflow's setup step
 // Plannotator runs with sharing, telemetry, the web reader and its AI helper turned off: nothing leaves the machine.
 // PLANNOTATOR_REMOTE=0 keeps its server on 127.0.0.1 even inside an SSH session.
 const PLANNOTATOR_ENV = {
@@ -198,6 +200,46 @@ function runFiles(artifacts) {
   return out;
 }
 
+// A thread link reaches the page only as an http(s) URL.
+const webLink = (s) => { try { return ["http:", "https:"].includes(new URL(s).protocol) ? s : null; } catch { return null; } };
+
+// Each step of a run with its model, permission mode and thread. A thread that still exists is the truth;
+// a removed one falls back to the run's recorded config.json. `recorded` and `threads` let the page say why
+// a value is missing ("none": no project or no agent steps, so threads were not read).
+async function runSteps(steps, artifacts, project) {
+  let record = null;
+  try { record = JSON.parse(readFileSync(join(artifacts, RUN_CONFIG_FILE), "utf8")); } catch {}
+  let threads = "none", byId = new Map();
+  if (project && steps.some((s) => s.kind === "agent")) {
+    try { byId = new Map((await t3json(["thread", "list", "--project", project])).map((t) => [t.threadId, t])); threads = "ok"; }
+    catch { threads = "unavailable"; }
+  }
+  const providers = listProviders();
+  // Display name and effort label from T3's provider lists; the raw slug and value when T3 no longer lists them.
+  const model = (instanceId, slug, role) => {
+    const m = providers.find((p) => p.instanceId === instanceId)?.models.find((x) => x.slug === slug) ?? providers.flatMap((p) => p.models).find((x) => x.slug === slug);
+    const effort = effortOf(role);
+    const label = effort && m?.options.find((o) => EFFORT_OPTION.test(o.id))?.values.find((v) => v.id === effort)?.label;
+    return { slug, name: m?.name ?? slug, effort: effort ? label ?? effort : null };
+  };
+  return {
+    recorded: !!record, threads,
+    steps: steps.map(({ name, kind, status, detail, startedAt = null, endedAt = null, threadId, environmentId }) => {
+      const base = { name, kind, status, detail, startedAt, endedAt, model: null, mode: null, thread: null, link: null };
+      if (kind !== "agent") return base;
+      // explore and clarify ran in the person's own thread, not with the explore role.
+      const roles = record?.exploreThread && ["explore", "clarify"].includes(name) ? null : stepRole(name);
+      const roleName = roles?.find((r) => record?.roles?.[r]);
+      const role = roleName ? record.roles[roleName] : null;
+      const recorded = role ? { model: model(role.instanceId, role.model, role), mode: record.runtimeModes?.[roles[0]] ?? "auto" } : {};
+      if (environmentId) return { ...base, ...recorded, thread: "remote" };
+      const t = byId.get(threadId);
+      if (t) return { ...base, model: model(t.providerInstanceId, t.model, role?.model === t.model ? role : null), mode: t.runtimeMode ?? null, thread: "open", link: webLink(t.link) };
+      return { ...base, ...recorded, thread: threads === "ok" ? "removed" : null };
+    }),
+  };
+}
+
 async function inbox() {
   const [questions, runs] = await Promise.all([t3json(["workflow", "questions"]), t3json(["workflow", "list"])]);
   // Questions from every workflow are shown: any workflow's choice question can be answered here.
@@ -307,7 +349,7 @@ const routes = {
   "GET /api/run": async (q) => {
     need(/^[a-f0-9]{16,64}$/.test(q.get("id") ?? ""), "bad run id");
     const [shown, place] = await Promise.all([t3json(["workflow", "show", q.get("id")]), runPlace(q.get("id"))]);
-    return { run: shown.run, steps: shown.steps.map(({ name, kind, status, detail }) => ({ name, kind, status, detail })), project: place.project, files: runFiles(place.artifacts) };
+    return { run: shown.run, ...(await runSteps(shown.steps, place.artifacts, place.project)), project: place.project, files: runFiles(place.artifacts) };
   },
   "POST /api/cancel": async (_q, b) => { need(/^[a-f0-9]{16,64}$/.test(b.runId ?? ""), "bad run id"); await t3(["workflow", "cancel", b.runId]); return { ok: true }; },
   "POST /api/start": async (_q, b) => {

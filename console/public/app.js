@@ -1,7 +1,8 @@
 // Harness Console page. No framework: small render functions, one per view, redrawn on navigation.
-import { toAnswer } from "/shared.mjs";
+import { toAnswer, duration, openLatest } from "/shared.mjs";
 
 const POLL_MS = 5000;
+const LIVE_STATUSES = ["running", "waiting", "paused"];
 const main = document.getElementById("main");
 let app = null; // /api/state: projects, providers, harnesses, constants
 let pollTimer = null;
@@ -53,7 +54,7 @@ function projectSelect(selected, onchange, extra = []) {
 }
 
 // ---- Needs you ----
-let inboxSignature = "";
+let inboxSignature = null; // null: nothing drawn yet, so an empty list still replaces "Loading…"
 function questionEl(q, refresh) {
   const r = q.request, d = r.data ?? {}, multi = !!d.multiSelect, key = `${q.runId}:${q.name}`;
   const details = (r.choiceDetails ?? r.choices.map((value) => ({ value }))).filter((c) => !["Other", "Several"].includes(c.value));
@@ -70,7 +71,7 @@ function questionEl(q, refresh) {
       const picked = [...form.querySelectorAll("input:checked")].map((i) => i.value);
       const value = toAnswer({ picked, other: text?.value ?? "", multi, needsText });
       if (value.error) return void (error.textContent = value.error);
-      busy(send, error, async () => { await api("POST", "/api/answer", { runId: q.runId, name: q.name, value }); toast(`Sent: ${value.choice}`); inboxSignature = ""; await refresh(); });
+      busy(send, error, async () => { await api("POST", "/api/answer", { runId: q.runId, name: q.name, value }); toast(`Sent: ${value.choice}`); inboxSignature = null; await refresh(); });
     },
   },
     h("ul", { class: "options" }, details.map((c) => h("li", {}, h("label", {},
@@ -126,7 +127,7 @@ function questionEl(q, refresh) {
 async function viewInbox() {
   const list = h("div", {}, h("p", { class: "muted" }, "Loading…"));
   fill(main, h("h1", {}, "Needs you"), h("p", { class: "lede" }, "Questions your harness runs are waiting on. They also appear in T3 Code and on your phone."), list);
-  inboxSignature = "";
+  inboxSignature = null;
   let loading = false; // one refresh at a time, so a slow reply never lands after a newer one
   const refresh = async () => {
     if (loading) return;
@@ -153,27 +154,86 @@ function setCount(n) {
 
 // ---- Runs ----
 async function viewRuns() {
-  const detail = h("div", {});
+  const detail = h("div", { class: "detail" });
   const body = h("tbody", {}, h("tr", {}, h("td", { colSpan: 3, class: "muted" }, "Loading…")));
   fill(main, h("h1", {}, "Runs"), h("p", { class: "lede" }, "The latest harness runs on this machine."),
     h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Task"), h("th", {}, "Status"), h("th", {}, "Started"))), body)), detail);
   const { runs } = await api("GET", "/api/runs");
   if (!runs.length) return void fill(body, h("tr", {}, h("td", { colSpan: 3, class: "muted" }, "No runs yet. Start one under New run.")));
-  const show = async (id) => {
-    fill(detail, h("p", { class: "muted" }, "Loading…"));
-    const d = await api("GET", `/api/run?id=${id}`);
-    const live = ["running", "waiting", "paused"].includes(d.run.status);
+  const draw = (id, d) => {
     const cancel = h("button", { onclick: () => confirm("Cancel this run? Its agents stop; files and branches stay.") && busy(cancel, null, async () => { await api("POST", "/api/cancel", { runId: id }); toast("Run cancelled"); location.reload(); }) }, "Cancel run");
-    fill(detail, 
-      h("h2", {}, shortTitle(d.run.title)),
-      h("p", { class: "caption mono" }, `${id}${d.project ? ` · ${d.project}` : ""}`),
-      d.files.length ? h("p", {}, "Files: ", d.files.flatMap((f, i) => [i ? ", " : "", h("a", { href: fileUrl(f.path), target: "_blank", rel: "noopener" }, f.label)])) : null,
-      h("ul", { class: "list" }, d.steps.map((s) => h("li", { class: "row" }, h("span", { class: `status-${s.status}`, style: "width:88px" }, s.status), h("span", { class: "mono" }, s.name), s.detail ? h("span", { class: "muted" }, s.detail) : null))),
-      live ? h("div", { class: "actions" }, cancel) : null);
+    const caption = h("p", { class: "caption mono" }), files = h("div", {}), notes = h("div", {}), actions = h("div", { class: "actions" }, cancel);
+    const stepsBody = h("tbody", {}), rows = new Map(); // step name -> tr
+    // Updates the drawn detail in place, so a refresh keeps focus and scroll and never flashes "Loading…".
+    const update = (d) => {
+      const live = LIVE_STATUSES.includes(d.run.status);
+      const total = elapsed(d.run);
+      // The path may wrap; the id and the time stay whole.
+      fill(caption, ...[[id, "seg"], [d.project?.replace(/^\/Users\/[^/]+/, "~"), null], [total && (live ? `${total} so far` : `took ${total}`), "seg"]]
+        .filter(([t]) => t).flatMap(([t, cls], i) => [i ? " · " : "", h("span", { class: cls }, t)]));
+      // Files appear as the run writes them (plan, mockups, test reports).
+      const fileKey = d.files.map((f) => f.path).join("\n");
+      if (files.dataset.key !== fileKey) {
+        files.dataset.key = fileKey;
+        fill(files, d.files.length ? h("p", {}, "Files: ", d.files.flatMap((f, i) => [i ? ", " : "", h("a", { href: fileUrl(f.path), target: "_blank", rel: "noopener" }, f.label)])) : null);
+      }
+      fill(notes,
+        d.threads === "unavailable" ? h("p", { class: "caption" }, "Could not read T3 threads, so thread links are hidden.") : null,
+        !d.recorded && d.steps.some((s) => s.kind === "agent" && !s.model) ? h("p", { class: "caption" }, "This run started before settings were recorded, so steps whose thread is gone show no model.") : null);
+      if (!d.steps.length) fill(stepsBody, h("tr", {}, h("td", { colSpan: 6, class: "muted" }, "No steps yet. They appear as the run starts them.")));
+      else if (!rows.size) stepsBody.replaceChildren();
+      for (const s of d.steps) {
+        if (!rows.has(s.name)) rows.set(s.name, stepsBody.appendChild(h("tr", {})));
+        setStepCells(rows.get(s.name), s);
+      }
+      actions.hidden = !live;
+    };
+    fill(detail,
+      h("h2", {}, shortTitle(d.run.title)), caption,
+      files, notes,
+      h("div", { class: "scroll" }, h("table", { class: "steps" },
+        h("colgroup", {}, ["c-status", null, "c-model", "c-mode", "c-time", "c-thread"].map((c) => h("col", { class: c }))),
+        h("thead", {}, h("tr", {}, [["Status", "nw"], ["Step"], ["Model"], ["Mode", "nw"], ["Time", "nw"], ["Thread", "nw"]].map(([t, c]) => h("th", { class: c }, t)))), stepsBody)),
+      actions);
+    update(d);
     detail.scrollIntoView({ block: "nearest" });
+    return update;
   };
+  const show = openLatest({
+    load: (id) => api("GET", `/api/run?id=${id}`),
+    draw,
+    fail: (e) => fill(detail, h("p", { class: "error", role: "alert" }, `${e.message} Click the run again to retry.`)),
+    loading: () => fill(detail, h("p", { class: "muted" }, "Loading…")),
+    isLive: (d) => LIVE_STATUSES.includes(d.run.status),
+    alive: () => detail.isConnected,
+    startPoll: (tick) => { pollTimer = setInterval(tick, POLL_MS); },
+    stopPoll: () => clearInterval(pollTimer),
+  });
   fill(body, ...runs.map((r) => h("tr", { class: "pick", tabIndex: 0, onclick: () => show(r.runId), onkeydown: (e) => e.key === "Enter" && show(r.runId) },
     h("td", {}, shortTitle(r.title)), h("td", { class: `status-${r.status}` }, r.status, r.detail ? h("span", { class: "muted" }, `  ${r.detail}`) : null), h("td", { class: "num muted" }, ago(r.startedAt)))));
+}
+// How long a run or step took, or has taken so far; "" before it starts.
+const elapsed = ({ startedAt, endedAt }) => (startedAt ? duration((endedAt ? new Date(endedAt) : Date.now()) - new Date(startedAt)) : "");
+// Fills a step row's six cells. Each cell is redrawn only when its text changed, so a focused link survives a refresh.
+function setStepCells(tr, s) {
+  const dash = () => h("span", { class: "muted" }, "—");
+  const model = s.model ? [s.model.name, s.model.effort].filter(Boolean).join(" · ") : "";
+  const took = elapsed(s);
+  const time = !took ? "" : !s.endedAt ? `${took} so far` : s.kind === "ask" ? `${took} to answer` : took;
+  const thread = s.thread === "open" && s.link ? "open" : s.thread === "removed" ? "thread removed" : s.thread === "remote" ? "on another machine" : "";
+  const cells = [
+    [`nw status-${s.status}`, s.status, () => s.status],
+    ["", `${s.name}\n${s.detail ?? ""}`, () => [h("span", { class: "mono" }, s.name), s.detail ? h("span", { class: "caption muted" }, s.detail) : null]],
+    ["", model, () => model || dash()],
+    ["nw", s.mode ?? "", () => (s.mode ? h("span", { class: "mono" }, s.mode) : dash())],
+    ["nw num", time, () => time || dash()],
+    ["nw", `${thread}\n${s.link ?? ""}`, () => (thread === "open" ? h("a", { href: s.link, target: "_blank", rel: "noopener" }, "Open thread") : thread ? h("span", { class: "muted" }, thread) : dash())],
+  ];
+  cells.forEach(([cls, key, draw], i) => {
+    const td = tr.cells[i] ?? tr.appendChild(h("td", {}));
+    td.className = cls;
+    if (td.dataset.key !== key) { td.dataset.key = key; fill(td, draw()); }
+  });
 }
 
 // ---- New run ----

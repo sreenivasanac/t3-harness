@@ -99,3 +99,60 @@ export function parseGateOutput(stdout) {
 export function isInside(file, roots) {
   return roots.some((r) => file === r || file.startsWith(r.endsWith("/") ? r : r + "/"));
 }
+
+// ---- run detail ----
+// The option id that carries a model's effort: "effort" (Claude), "reasoningEffort" (Codex).
+export const EFFORT_OPTION = /effort/i;
+
+// The roles whose model a workflow step used, in the order the workflow tries them (its newThread(r, fallback)).
+// The first role also names the permission mode. Null for a step name the workflow does not produce.
+export function stepRole(name) {
+  const n = String(name ?? "");
+  if (n === "explore" || n === "clarify") return ["explore"];
+  if (/^plancheck-v\d/.test(n)) return ["planReview", "review"]; // before plan-v: both start with "plan"
+  if (/^plan-v\d/.test(n)) return ["plan"];
+  if (/^design-v\d/.test(n)) return ["design"];
+  if (["build", "simplify", "coderabbit", "pr"].includes(n) || n.startsWith("fix-")) return ["build"];
+  if (/^review-\d/.test(n) || n === "risk") return ["review"];
+  if (/^test-\d/.test(n)) return ["test"];
+  if (n === "learn") return ["memory", "explore"];
+  return null;
+}
+
+// The effort value a harness role sets, or null when it sets none.
+export const effortOf = (role) => (Array.isArray(role?.options) ? role.options : []).find((o) => EFFORT_OPTION.test(o?.id ?? ""))?.value ?? null;
+
+// A step's length for people: "under 1 s", "42 s", "3 min 05 s", "1 h 12 min".
+export function duration(ms) {
+  if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return "—";
+  if (ms < 1000) return "under 1 s";
+  const s = Math.floor(ms / 1000);
+  if (s < 60) return `${s} s`;
+  if (s < 3600) return `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, "0")} s`;
+  return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
+}
+
+// Opens a run detail: load, draw, then poll while the run is live. Only the newest open may draw or poll, and
+// none may once alive() is false (the person left the view), so a slow reply never revives an old detail.
+// Everything with side effects is passed in, so the Runs view and the tests share this one sequence.
+// draw(id, d) draws the detail and returns update(d) for later replies.
+export function openLatest({ load, draw, fail, loading, isLive, alive, startPoll, stopPoll }) {
+  let latest = null;
+  return async (id) => {
+    const mine = {};
+    latest = mine; stopPoll(); loading();
+    const current = () => latest === mine && alive();
+    let d;
+    try { d = await load(id); } catch (e) { if (current()) fail(e); return; }
+    if (!current()) return;
+    const update = draw(id, d);
+    if (!isLive(d)) return;
+    let busy = false;
+    startPoll(async () => {
+      if (busy) return;
+      busy = true;
+      // A failed refresh keeps what is drawn and tries again on the next tick.
+      try { const next = await load(id); if (current()) { update(next); if (!isLive(next)) stopPoll(); } } catch {} finally { busy = false; }
+    });
+  };
+}
