@@ -167,7 +167,7 @@ async function viewRuns() {
     // Updates the drawn detail in place, so a refresh keeps focus and scroll and never flashes "Loading…".
     const update = (d) => {
       const live = LIVE_STATUSES.includes(d.run.status);
-      const total = d.run.startedAt ? duration((d.run.endedAt ? new Date(d.run.endedAt) : Date.now()) - new Date(d.run.startedAt)) : null;
+      const total = elapsed(d.run);
       // The path may wrap; the id and the time stay whole.
       fill(caption, ...[[id, "seg"], [d.project?.replace(/^\/Users\/[^/]+/, "~"), null], [total && (live ? `${total} so far` : `took ${total}`), "seg"]]
         .filter(([t]) => t).flatMap(([t, cls], i) => [i ? " · " : "", h("span", { class: cls }, t)]));
@@ -212,17 +212,19 @@ async function viewRuns() {
   fill(body, ...runs.map((r) => h("tr", { class: "pick", tabIndex: 0, onclick: () => show(r.runId), onkeydown: (e) => e.key === "Enter" && show(r.runId) },
     h("td", {}, shortTitle(r.title)), h("td", { class: `status-${r.status}` }, r.status, r.detail ? h("span", { class: "muted" }, `  ${r.detail}`) : null), h("td", { class: "num muted" }, ago(r.startedAt)))));
 }
+// How long a run or step took, or has taken so far; "" before it starts.
+const elapsed = ({ startedAt, endedAt }) => (startedAt ? duration((endedAt ? new Date(endedAt) : Date.now()) - new Date(startedAt)) : "");
 // Fills a step row's six cells. Each cell is redrawn only when its text changed, so a focused link survives a refresh.
 function setStepCells(tr, s) {
   const dash = () => h("span", { class: "muted" }, "—");
   const model = s.model ? [s.model.name, s.model.effort].filter(Boolean).join(" · ") : "";
-  const took = s.startedAt ? duration((s.endedAt ? new Date(s.endedAt) : Date.now()) - new Date(s.startedAt)) : "";
+  const took = elapsed(s);
   const time = !took ? "" : !s.endedAt ? `${took} so far` : s.kind === "ask" ? `${took} to answer` : took;
   const thread = s.thread === "open" && s.link ? "open" : s.thread === "removed" ? "thread removed" : s.thread === "remote" ? "on another machine" : "";
   const cells = [
     [`nw status-${s.status}`, s.status, () => s.status],
     ["", `${s.name}\n${s.detail ?? ""}`, () => [h("span", { class: "mono" }, s.name), s.detail ? h("span", { class: "caption muted" }, s.detail) : null]],
-    ["model", model, () => model || dash()],
+    ["", model, () => model || dash()],
     ["nw", s.mode ?? "", () => (s.mode ? h("span", { class: "mono" }, s.mode) : dash())],
     ["nw num", time, () => time || dash()],
     ["nw", `${thread}\n${s.link ?? ""}`, () => (thread === "open" ? h("a", { href: s.link, target: "_blank", rel: "noopener" }, "Open thread") : thread ? h("span", { class: "muted" }, thread) : dash())],
