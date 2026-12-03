@@ -177,7 +177,7 @@ async function viewRuns() {
     const update = (d) => {
       const live = LIVE_STATUSES.includes(d.run.status);
       const total = d.run.startedAt ? duration((d.run.endedAt ? new Date(d.run.endedAt) : Date.now()) - new Date(d.run.startedAt)) : null;
-      fill(caption, ...[id, d.project, total && (live ? `${total} so far` : `took ${total}`)].filter(Boolean).flatMap((t, i) => [i ? " · " : "", h("span", { class: "seg" }, t)]));
+      fill(caption, ...[id, d.project?.replace(/^\/Users\/[^/]+/, "~"), total && (live ? `${total} so far` : `took ${total}`)].filter(Boolean).flatMap((t, i) => [i ? " · " : "", h("span", { class: "seg" }, t)]));
       fill(notes,
         d.threads === "unavailable" ? h("p", { class: "caption" }, "Could not read T3 threads, so thread links are hidden.") : null,
         !d.recorded && d.steps.some((s) => s.kind === "agent" && !s.model) ? h("p", { class: "caption" }, "This run started before settings were recorded, so steps whose thread is gone show no model.") : null);

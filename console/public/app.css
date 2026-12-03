@@ -71,12 +71,12 @@ tr.pick:hover td { background: var(--surface); }
 .status-failed, .status-cancelled, .status-paused { color: var(--bad); }
 /* run detail: steps table */
 table.steps { table-layout: fixed; }
-.c-status { width: 96px; } .c-model { width: 30%; } .c-mode { width: 104px; } .c-time { width: 136px; } .c-thread { width: 128px; }
+.c-status { width: 96px; } .c-model { width: 30%; } .c-mode { width: 104px; } .c-time { width: 168px; } .c-thread { width: 128px; }
 table.steps td { vertical-align: top; overflow-wrap: anywhere; }
 table.steps td.nw, table.steps th.nw { white-space: nowrap; }
 table.steps td .muted { display: block; }
 .caption .seg { white-space: nowrap; }
-.detail .caption.mono { max-width: none; }
+.detail .caption.mono { max-width: none; overflow-wrap: anywhere; }
 
 /* inbox */
 .run-group { margin-top: 32px; }
