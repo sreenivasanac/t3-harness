@@ -14,6 +14,8 @@ It is for people who already use T3 Code with more than one agent (Claude, Codex
 | Model, effort and permission mode for each step | The prompt for each step |
 | ![A review in Plannotator with a note pinned to a mockup heading](docs/screenshots/plan-review.png) | ![The Console at phone width](docs/screenshots/harness-phone.png) |
 | A note pinned to a mockup, next to a comment on a line of the plan | Phone width |
+| ![A run with each step's model, permission mode, time and thread link](docs/screenshots/runs.png) | |
+| Each step of a run with its model, mode, time and T3 Code thread | |
 
 ## What it does
 
@@ -40,6 +42,7 @@ Each step's model, reasoning effort and permission mode are settings, as are whi
 - **Needs you:** every open workflow question, with checkboxes when several options can apply.
 - **Mockup options** shown side by side in sandboxed frames.
 - **Plan and mockup review with inline comments**, through [Plannotator](https://github.com/backnotprop/plannotator): select lines of the plan, pin notes on a mockup, then Approve or Send feedback. The Console passes the result to the run.
+- **Runs:** the latest runs; open one to see each step's status, model and effort, permission mode, how long it took, and a link to its T3 Code thread. A live run refreshes every 5 seconds. Once a step's thread is gone, its model and mode come from the settings the run recorded when it started.
 - **New run:** project, task, harness, branch, and optionally an existing thread to explore in.
 - **Harnesses:** a table of steps with provider, model, effort and permission mode, read from T3's own model lists.
 - **Prompts:** an editor for each step's prompt, shared or per project.
@@ -52,7 +55,8 @@ Checked on macOS with T3 Code 0.1.13 and Plannotator 0.29.15:
 
 - Two full runs of the workflow (a `quick` one and a `full` one) on demo projects, including decision cards, a plan revision, a review that found a real bug and a test that found another.
 - The Console in Chromium at 1440 px and 390 px, light and dark: answering single and multi-select questions, picking a mockup option, starting a review, editing a harness and a prompt.
-- `node --test console/test.mjs` covers answer formatting, harness diffs, validation and the file-access check.
+- The Runs detail in Chromium (1440 px light, 390 px dark) on a live run: model, mode, time and thread links, refreshing in place.
+- `node --test console/test.mjs` covers answer formatting, harness diffs, validation, the file-access check, step durations and the mapping from step names to roles.
 
 Not checked: Windows and Linux; T3 Code versions other than 0.1.13; the `auto-accept-edits` and `approval-required` permission modes in a full run.
 
@@ -135,6 +139,7 @@ Where things live once installed:
 | A project's own harness choice and overrides | `<project>/.t3/harness.json` |
 | A project's own prompts | `<project>/.t3/harness/prompts/<step>.md` |
 | A run's plans, mockups, notes and test reports | `<project>/.t3/harness/runs/<run id>/`, kept out of git through `.git/info/exclude` |
+| The models and permission modes a run started with (the Runs view uses them once a step's thread is gone) | `<project>/.t3/harness/runs/<run id>/config.json` |
 | Project memory and saved follow-ups | `<project>/.t3/harness/memory/` and `<project>/.t3/harness/follow-ups.json`, also kept out of git |
 
 ## How it runs
