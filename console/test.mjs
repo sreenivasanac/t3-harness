@@ -1,7 +1,7 @@
 // Run: node --test console/test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
-import { merge, diff, validateConfig, toAnswer, fromPlannotator, parseGateOutput, isInside, clip, MAX_REASON } from "./public/shared.mjs";
+import { merge, diff, validateConfig, toAnswer, fromPlannotator, parseGateOutput, isInside, clip, MAX_REASON, duration, stepRole, effortOf } from "./public/shared.mjs";
 import { readFileSync } from "node:fs";
 
 const full = JSON.parse(readFileSync(new URL("../harness/harnesses/full.json", import.meta.url)));
@@ -66,4 +66,38 @@ test("file access stays inside run folders", () => {
   assert.ok(isInside("/p/.t3/harness/runs/abc/plan-v1.md", roots));
   assert.ok(!isInside("/p/.t3/harness/runs-evil/x", roots));
   assert.ok(!isInside("/p/.env", roots));
+});
+
+test("step durations", () => {
+  assert.equal(duration(0), "under 1 s");
+  assert.equal(duration(999), "under 1 s");
+  assert.equal(duration(59_999), "59 s");
+  assert.equal(duration(60_000), "1 min 00 s");
+  assert.equal(duration(185_000), "3 min 05 s");
+  assert.equal(duration(3_599_000), "59 min 59 s");
+  assert.equal(duration(3_600_000), "1 h 0 min");
+  assert.equal(duration(4_320_000), "1 h 12 min");
+  for (const bad of [-1, NaN, null, undefined, "5"]) assert.equal(duration(bad), "—");
+});
+
+test("step names map to the roles the workflow used", () => {
+  const cases = {
+    explore: ["explore"], clarify: ["explore"],
+    "plan-v1": ["plan"], "plan-v2": ["plan"], "plan-v1-checked": ["plan"], "plan-v1-decided-2": ["plan"],
+    "plancheck-v1": ["planReview", "review"], "design-v1": ["design"],
+    build: ["build"], "fix-review-1": ["build"], "fix-test-2": ["build"], "fix-scope": ["build"],
+    simplify: ["build"], coderabbit: ["build"], pr: ["build"],
+    "review-1": ["review"], risk: ["review"], "test-1": ["test"], "test-1-answered-1": ["test"],
+    learn: ["memory", "explore"],
+  };
+  for (const [name, roles] of Object.entries(cases)) assert.deepEqual(stepRole(name), roles, name);
+  for (const name of ["setup", "approve-v1", "open-pr", "something-new", ""]) assert.equal(stepRole(name), null, name);
+});
+
+test("effort comes from the role's options", () => {
+  assert.equal(effortOf({ options: [{ id: "effort", value: "high" }] }), "high");
+  assert.equal(effortOf({ options: [{ id: "fastMode", value: "on" }, { id: "reasoningEffort", value: "xhigh" }] }), "xhigh");
+  assert.equal(effortOf({ options: [] }), null);
+  assert.equal(effortOf({}), null);
+  assert.equal(effortOf(null), null);
 });
