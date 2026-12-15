@@ -27,11 +27,13 @@ It is for people who already use T3 Code with more than one agent (Claude, Codex
 4. **Mockups** for work with a UI: static HTML for each screen, state and width, with two or three directions where there is a real visual choice. You pick one.
 5. **Approval.** Approve, or send notes and get the next plan version.
 6. **Build** in its own git worktree.
-7. **Review** by another model in a fresh worktree; findings go back to the builder, for up to three rounds.
+7. **Review** by another model in a fresh worktree; findings go back to the builder, for up to three rounds. The plan rates its own risk: a low-risk plan gets one round, a high-risk plan gets two reviewers from different vendors every round (the `review2` role, which borrows the risk scorer's model unless a profile names one).
 8. **Simplify**, then **test** in a real browser, with failures going back to the builder. A tester that is blocked asks you a question instead of giving up.
 9. **Out-of-scope findings.** Problems the reviewer or tester noticed outside the task are put to you one by one: fix now, save for a new run, or ignore. Saved ones appear in the Console under New run.
 10. **CodeRabbit**, then a **pull request** once you say so. A different model writes the description (summary, changes, out-of-scope findings, every test command and its result) and scores the risk of merging from 1 to 10 with a verdict; you see the score on the question.
 11. **Project memory.** A last step writes what the run had to find out (how to run and test the app, known traps, your recurring decisions) into `.t3/harness/memory/`, which every step of later runs reads first.
+
+**Running several at once.** Every agent waits for a place in its provider account's pool, shared by all harness runs: 4 on Claude, 3 each on Codex and Antigravity, 2 on Grok. Change them in `~/.t3/harness/pools.json`, for example `{"claudeAgent": 2}` (keys are T3 provider instance ids). Give a run `"lock": true` (or put it in `.t3/harness.json`) and its build-to-merge part waits for any other locked run on the same repository; a string, such as `"lock": "auth"`, makes every run with that name take turns, across projects too. Questions asked while a run holds the lock keep holding it.
 
 **Autopilot** is for runs while you are away: each question is answered with its recommended option and the plan is approved without asking. The pull-request question still waits for you. Switch it on per run or in a harness.
 
@@ -141,6 +143,7 @@ Where things live once installed:
 |---|---|
 | Harness settings | `~/.t3/harness/harnesses/<name>.json` |
 | Model profiles | `~/.t3/harness/models/<name>.json` |
+| Agents at once per provider account | `~/.t3/harness/pools.json` (optional) |
 | Plan reviews the Console reopens after a restart | `~/.t3/harness/console-reviews.json` |
 | Prompts | `~/.t3/harness/prompts/<step>.md` |
 | A project's own harness choice and overrides | `<project>/.t3/harness.json` |
