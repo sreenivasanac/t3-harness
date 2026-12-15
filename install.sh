@@ -82,3 +82,46 @@ command -v t3 >/dev/null 2>&1 || echo "note: the t3 command was not found; insta
 command -v plannotator >/dev/null 2>&1 || echo "note: plannotator was not found; inline plan and mockup reviews need it (https://github.com/backnotprop/plannotator). Everything else works without it."
 [ "$differs" = "1" ] && echo "note: a new version of the workflow may need the newer prompts and presets listed as 'differs' above."
 echo "Done. Run: t3-harness-console"
+
+# ---- Harness Console as a login service (macOS) ----
+# Keeps the Console running across sleep, logout and crashes, so open Plannotator reviews come back (C1).
+# Idempotent: the plist is rewritten and the service reloaded on every install. NO_LAUNCHD=1 skips it.
+# The service logs to $HARNESS_HOME/console.log without the token; `t3-harness-console` prints the sign-in link.
+if [ "$(uname)" = "Darwin" ] && [ "${NO_LAUNCHD:-0}" != "1" ]; then
+  LABEL="com.pragnyalabs.t3-harness-console"
+  PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+  NODE_BIN=$(command -v node || true)
+  if [ -z "$NODE_BIN" ]; then
+    echo "note: node was not found, so the Console service was not installed. Start it by hand: t3-harness-console"
+  else
+    mkdir -p "$HOME/Library/LaunchAgents"
+    # launchd starts with a bare PATH: give it the folders of t3, plannotator, Homebrew and this node.
+    SERVICE_PATH="$BIN_DIR:$HOME/.local/bin:/opt/homebrew/bin:$(dirname "$NODE_BIN"):/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    cat > "$PLIST" <<PLIST_EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$LABEL</string>
+  <key>ProgramArguments</key>
+  <array><string>$NODE_BIN</string><string>$REPO/bin/t3-harness-console</string></array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>$SERVICE_PATH</string>
+    <key>HARNESS_CONSOLE_SERVICE</key><string>1</string>
+    <key>T3CODE_HOME</key><string>$T3_HOME</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>Umask</key><integer>63</integer>
+  <key>StandardOutPath</key><string>$HARNESS_HOME/console.log</string>
+  <key>StandardErrorPath</key><string>$HARNESS_HOME/console.log</string>
+</dict>
+</plist>
+PLIST_EOF
+    launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+    # bootout returns before the old service is fully gone; one retry covers that.
+    if launchctl bootstrap "gui/$(id -u)" "$PLIST" 2>/dev/null || { sleep 2; launchctl bootstrap "gui/$(id -u)" "$PLIST"; }; then echo "service    $PLIST (Console log: $HARNESS_HOME/console.log)"
+    else echo "note: launchctl could not load $PLIST; start the Console by hand: t3-harness-console"; fi
+  fi
+fi

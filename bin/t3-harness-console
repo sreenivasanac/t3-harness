@@ -1,3 +1,24 @@
 #!/usr/bin/env node
 // Starts the Harness Console. Node resolves this file's real path, so it works through a symlink in ~/.local/bin.
-import "../console/server.mjs";
+// When a Console already answers on the port (the launchd service from install.sh), it prints that Console's
+// sign-in link instead of starting a second one. It never opens a browser.
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+const port = Number(process.env.HARNESS_CONSOLE_PORT ?? 4317);
+if (process.env.HARNESS_CONSOLE_SERVICE !== "1") {
+  let running = false;
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(1500) });
+    running = res.status === 401 && (await res.text()).startsWith("Harness Console");
+  } catch {}
+  if (running) {
+    const home = process.env.T3_HARNESS_HOME ?? join(process.env.T3CODE_HOME ?? join(homedir(), ".t3"), "harness");
+    const token = readFileSync(join(home, "console-token"), "utf8").trim();
+    console.log(`Harness Console (already running): http://127.0.0.1:${port}/?t=${token}`);
+    console.log("Open that link once (in T3's browser panel or any browser); it sets a cookie and the token leaves the address bar.");
+    process.exit(0);
+  }
+}
+await import("../console/server.mjs");
