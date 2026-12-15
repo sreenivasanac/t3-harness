@@ -226,7 +226,11 @@ function cleanup(project, paths) {
 // do not bill by token, so the cost is what the same tokens would cost on the provider's API.
 function usageReport(threads, artifacts) {
   const rates = existsSync(T3_RATES) ? readJson(T3_RATES).document ?? {} : {};
-  const priceOf = (model) => rates[model] ?? rates[`gemini/${model}`] ?? Object.entries(rates).find(([k]) => k.endsWith(`/${model}`))?.[1] ?? null;
+  const lookup = (model) => rates[model] ?? rates[`gemini/${model}`] ?? Object.entries(rates).find(([k]) => k.endsWith(`/${model}`))?.[1] ?? null;
+  // Antigravity reports the thinking level in the model name (gemini-4-neon-high); the price table lists the bare model.
+  // Its orchestrator turns are reported under an internal name. Its flash worker has no listed price and stays "not reported".
+  const ALIASES = { "gemini-pro-orchestrator-neon": "gemini-4-neon" };
+  const priceOf = (model) => lookup(ALIASES[model] ?? model) ?? lookup(model.replace(/-(low|medium|high|xhigh)$/, ""));
   const rows = [];
   let total = 0;
   for (const [threadId, steps] of threads) {
