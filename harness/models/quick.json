@@ -1,0 +1,7 @@
+{
+  "description": "The default models, with Sonnet 5.5 writing project memory so quick runs learn cheaply.",
+  "inherits": "default",
+  "roles": {
+    "memory": { "instanceId": "claudeAgent", "model": "claude-sonnet-5-5", "options": [{ "id": "effort", "value": "medium" }] }
+  }
+}

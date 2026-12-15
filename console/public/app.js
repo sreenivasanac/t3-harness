@@ -240,7 +240,7 @@ function setStepCells(tr, s) {
 async function viewNew() {
   const error = h("p", { class: "error", role: "alert" });
   const path = h("input", { type: "text", placeholder: "/path/to/project", hidden: true, "aria-label": "Project folder" });
-  const harness = h("select", {}), branch = h("select", {}), thread = h("select", {});
+  const harness = h("select", {}), branch = h("select", {}), thread = h("select", {}), models = h("select", {});
   const task = h("textarea", { rows: 6, required: true, placeholder: "What should be built or changed? Requirements, constraints, anything the agents should know." });
   const note = h("p", { class: "caption" });
   const autopilot = h("input", { type: "checkbox" });
@@ -267,6 +267,8 @@ async function viewNew() {
       fill(harness, ...options(app.harnesses.map((n) => [n, n]), p.harness));
       fill(branch, ...options(p.branches.map((b) => [b, b === p.current ? `${b} (checked out)` : b]), p.current));
       fill(thread, ...options([["", "A new thread"], ...p.threads.map((t) => [t.id, t.title])], ""));
+      // Empty means "whatever the project or harness names"; a pick here applies to this run only.
+      fill(models, ...options([["", `From settings (${p.effective?.models ?? app.constants.DEFAULT_PROFILE})`], ...app.profiles.map((n) => [n, n])], ""));
       note.textContent = p.isGit ? "" : "This folder is not a git repository yet: the build step needs one (git init and a first commit).";
       autopilot.checked = !!p.effective?.autopilot;
       drawFollowUps(follow.items);
@@ -277,13 +279,14 @@ async function viewNew() {
   if (!app.projects.length) path.hidden = false;
   fill(main, h("h1", {}, "New run"), h("p", { class: "lede" }, "Starts the harness on one project. Questions it asks appear under Needs you."),
     h("form", { onsubmit: (e) => { e.preventDefault(); busy(start, error, async () => {
-      await api("POST", "/api/start", { project: current(), task: task.value, harness: harness.value, baseRef: branch.value || undefined, thread: thread.value || undefined, autopilot: autopilot.checked });
+      await api("POST", "/api/start", { project: current(), task: task.value, harness: harness.value, baseRef: branch.value || undefined, thread: thread.value || undefined, models: models.value || undefined, autopilot: autopilot.checked });
       toast("Run started"); location.hash = "#runs";
     }); } },
       h("label", { class: "field" }, h("span", {}, "Project"), h("div", { class: "row" }, picker, path)), note,
       h("label", { class: "field" }, h("span", {}, "Task"), task),
       h("div", { class: "row" },
         h("label", { class: "field" }, h("span", {}, "Harness"), harness),
+        h("label", { class: "field" }, h("span", {}, "Models"), models),
         h("label", { class: "field" }, h("span", {}, "Branch to build from"), branch),
         h("label", { class: "field" }, h("span", {}, "Explore in"), thread)),
       h("label", { class: "row", style: "margin-top:16px" }, autopilot, "Autopilot: answer each question with the recommended option and approve the plan without asking. The pull-request question still waits for you."),
@@ -297,32 +300,14 @@ async function viewHarness() {
   let scope = { kind: "harness", name: app.harnesses.includes("full") ? "full" : app.harnesses[0] };
   let cfg = null, meta = {};
   const editor = h("div", {}), error = h("p", { class: "error", role: "alert" });
-  const provider = (id) => app.providers.find((p) => p.instanceId === id);
-  const model = (role) => provider(role.instanceId)?.models.find((m) => m.slug === role.model);
-  const optionValue = (role, id) => (role.options ?? []).find((o) => o.id === id)?.value ?? "";
-  const setOption = (role, id, value) => { role.options = [...(role.options ?? []).filter((o) => o.id !== id), ...(value ? [{ id, value }] : [])]; };
 
   // Harness files written before a setting existed: show the value the workflow would use.
   const fillDefaults = () => {
     cfg.runtimeModes ??= {}; cfg.stages ??= {}; cfg.limits ??= {};
-    cfg.roles.planReview ??= structuredClone(cfg.roles.review);
     cfg.limits.testQuestions ??= 2;
+    cfg.limits.laterQuestions ??= 3;
   };
   const draw = () => {
-    const rows = [...C.ROLES, ...C.OPTIONAL_ROLES].map((r) => {
-      const role = cfg.roles[r], p = provider(role.instanceId), m = model(role);
-      const known = p?.models.some((x) => x.slug === role.model);
-      return h("tr", {},
-        h("td", {}, h("strong", {}, ROLE_LABELS[r] ?? r)),
-        h("td", {}, h("select", { "aria-label": `${r} provider`, onchange: (e) => { const np = provider(e.target.value); cfg.roles[r] = { instanceId: np.instanceId, model: np.models[0]?.slug ?? "", options: [] }; draw(); } },
-          options([...(p ? [] : [[role.instanceId, `${role.instanceId} (not available)`]]), ...app.providers.map((x) => [x.instanceId, x.name])], role.instanceId))),
-        h("td", {}, h("select", { "aria-label": `${r} model`, onchange: (e) => { role.model = e.target.value; const ids = (model(role)?.options ?? []).map((o) => o.id); role.options = (role.options ?? []).filter((o) => ids.includes(o.id)); draw(); } },
-          options([...(known ? [] : [[role.model, `${role.model} (not listed)`]]), ...(p?.models ?? []).map((x) => [x.slug, x.name])], role.model))),
-        h("td", {}, h("div", { class: "row" }, (m?.options ?? []).filter((o) => o.values.length > 1).map((o) =>
-          h("select", { "aria-label": `${r} ${o.label}`, title: o.label, onchange: (e) => setOption(role, o.id, e.target.value) },
-            options([["", `${o.label}: default`], ...o.values.map((v) => [v.id, `${o.label}: ${v.label}`])], optionValue(role, o.id)))))),
-        h("td", {}, h("select", { "aria-label": `${r} permission mode`, onchange: (e) => (cfg.runtimeModes[r] = e.target.value) }, options(C.RUNTIME_MODES.map((x) => [x, x]), cfg.runtimeModes?.[r] ?? "auto"))));
-    });
     const saveAs = h("input", { type: "text", placeholder: "new-harness-name", "aria-label": "New harness name" });
     const save = h("button", { class: "primary", onclick: () => busy(save, error, async () => {
       if (scope.kind === "harness") await api("PUT", "/api/harness", { name: scope.name, inherits: meta.inherits, description: meta.description, effective: cfg });
@@ -334,9 +319,17 @@ async function viewHarness() {
       await api("PUT", "/api/harness", { name, create: true, inherits: scope.kind === "harness" ? scope.name : scope.harness, description: "", effective: cfg });
       app.harnesses = [...new Set([...app.harnesses, name])].sort(); scope = { kind: "harness", name }; toast(`Saved as "${name}"`); await load();
     }) }, "Save as a new harness");
-    fill(editor, 
+    // Role fields a harness or project still sets on top of its profile (allowed, but only in the JSON file).
+    const overridden = Object.keys(cfg.roles ?? {}).filter((r) => Object.keys(cfg.roles[r] ?? {}).length);
+    fill(editor,
       meta.inherits ? h("p", { class: "caption" }, `Follows "${meta.inherits}" wherever it is not changed here.`) : null,
-      h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["Step", "Provider", "Model", "Options", "Permission mode"].map((t) => h("th", {}, t)))), h("tbody", {}, rows))),
+      h("h2", {}, "Models"),
+      h("div", { class: "row" },
+        profileSelect(cfg.models ?? C.DEFAULT_PROFILE, (v) => (cfg.models = v), "Model profile"),
+        h("a", { href: "#models" }, "Edit model profiles")),
+      overridden.length ? h("p", { class: "caption" }, `This file also changes the profile's models for: ${overridden.map((r) => ROLE_LABELS[r] ?? r).join(", ")} (edit those in the JSON file).`) : null,
+      h("label", { class: "row", style: "margin-top:8px" }, "Mockups are made in",
+        h("select", { onchange: (e) => (cfg.designIn = e.target.value) }, options(C.DESIGN_IN.map((x) => [x, DESIGN_IN_LABELS[x] ?? x]), cfg.designIn ?? "html"))),
       h("h2", {}, "Stages"),
       h("div", { class: "row wide" }, C.STAGES.map((s) => h("label", { class: "row" }, h("input", { type: "checkbox", checked: !!cfg.stages?.[s], onchange: (e) => (cfg.stages[s] = e.target.checked) }), STAGE_LABELS[s] ?? s))),
       h("h2", {}, "Autopilot"),
@@ -361,16 +354,97 @@ async function viewHarness() {
       h("optgroup", { label: "Harness" }, options(app.harnesses.map((n) => [`h:${n}`, n]), scope.kind === "harness" ? `h:${scope.name}` : "")),
       h("optgroup", { label: "One project's own settings" }, options(app.projects.map((p) => [`p:${p.path}`, p.title]), scope.kind === "project" ? `p:${scope.path}` : ""))),
     scope.kind === "project" ? h("label", { class: "row" }, "based on", h("select", { onchange: async (e) => { scope.harness = e.target.value; const d = await api("GET", `/api/harness?name=${scope.harness}`); cfg = d.effective; fillDefaults(); draw(); } }, options(app.harnesses.map((n) => [n, n]), scope.harness))) : null);
-  fill(main, h("h1", {}, "Harnesses"), h("p", { class: "lede" }, "Which model, effort and permission mode each step uses, which stages run, and how many rounds the loops get."), scopeBar, editor);
+  fill(main, h("h1", {}, "Harnesses"), h("p", { class: "lede" }, "Which model profile a harness uses, which stages run, and how many rounds the loops get."), scopeBar, editor);
   await load();
 }
-const ROLE_LABELS = { planReview: "plan check" };
-const STAGE_LABELS = { clarify: "Clarifying questions", planCheck: "Plan check by a second model", memory: "Project memory", planApproval: "Plan approval", design: "HTML mockups", simplify: "Simplify pass", coderabbit: "CodeRabbit review", pr: "Pull request" };
-const LIMIT_LABELS = { planVersions: "Plan versions", reviewRounds: "Review rounds", testRounds: "Test rounds", testQuestions: "Tester's questions" };
+// A dropdown of model profiles. `extra` puts entries (such as "from settings") before the names.
+function profileSelect(selected, onchange, label, extra = []) {
+  const names = app.profiles.includes(selected) || !selected ? app.profiles : [...app.profiles, selected];
+  return h("select", { "aria-label": label, onchange: (e) => onchange(e.target.value) },
+    options([...extra, ...names.map((n) => [n, app.profiles.includes(n) ? n : `${n} (missing)`])], selected));
+}
+
+// The per-step model rows of a model profile: provider, model, options (effort and the like) and permission mode.
+// Edits `cfg` in place and calls redraw() after a change that alters the row's choices.
+function roleTable(cfg, redraw) {
+  const C = app.constants;
+  cfg.roles ??= {}; cfg.runtimeModes ??= {};
+  const provider = (id) => app.providers.find((p) => p.instanceId === id);
+  const model = (role) => provider(role.instanceId)?.models.find((m) => m.slug === role.model);
+  const optionValue = (role, id) => (role.options ?? []).find((o) => o.id === id)?.value ?? "";
+  const setOption = (role, id, value) => { role.options = [...(role.options ?? []).filter((o) => o.id !== id), ...(value ? [{ id, value }] : [])]; };
+  const pickProvider = (r, id) => { const np = provider(id); cfg.roles[r] = { instanceId: np.instanceId, model: np.models[0]?.slug ?? "", options: [] }; redraw(); };
+  const rows = C.ROLES.map((r) => {
+    const role = cfg.roles[r], fb = C.ROLE_FALLBACK[r];
+    const mode = h("select", { "aria-label": `${r} permission mode`, onchange: (e) => (e.target.value ? (cfg.runtimeModes[r] = e.target.value) : delete cfg.runtimeModes[r]) },
+      options([...(fb && !cfg.runtimeModes[r] ? [["", `Same as ${ROLE_LABELS[fb] ?? fb}`]] : []), ...C.RUNTIME_MODES.map((x) => [x, x])], cfg.runtimeModes[r] ?? (fb ? "" : "auto")));
+    // An optional step the profile leaves out runs with its fallback's model (as the workflow does).
+    if (!role) return h("tr", {},
+      h("td", {}, h("strong", {}, ROLE_LABELS[r] ?? r)),
+      h("td", {}, h("select", { "aria-label": `${r} provider`, onchange: (e) => e.target.value && pickProvider(r, e.target.value) },
+        options([["", `Same as ${ROLE_LABELS[fb] ?? fb}`], ...app.providers.map((x) => [x.instanceId, x.name])], ""))),
+      h("td", { colSpan: 2, class: "muted" }, "—"), h("td", {}, mode));
+    const p = provider(role.instanceId), m = model(role);
+    const known = p?.models.some((x) => x.slug === role.model);
+    return h("tr", {},
+      h("td", {}, h("strong", {}, ROLE_LABELS[r] ?? r)),
+      h("td", {}, h("select", { "aria-label": `${r} provider`, onchange: (e) => pickProvider(r, e.target.value) },
+        options([...(p ? [] : [[role.instanceId, `${role.instanceId} (not available)`]]), ...app.providers.map((x) => [x.instanceId, x.name])], role.instanceId))),
+      h("td", {}, h("select", { "aria-label": `${r} model`, onchange: (e) => { role.model = e.target.value; const ids = (model(role)?.options ?? []).map((o) => o.id); role.options = (role.options ?? []).filter((o) => ids.includes(o.id)); redraw(); } },
+        options([...(known ? [] : [[role.model, `${role.model} (not listed)`]]), ...(p?.models ?? []).map((x) => [x.slug, x.name])], role.model))),
+      h("td", {}, h("div", { class: "row" }, (m?.options ?? []).filter((o) => o.values.length > 1).map((o) =>
+        h("select", { "aria-label": `${r} ${o.label}`, title: o.label, onchange: (e) => setOption(role, o.id, e.target.value) },
+          options([["", `${o.label}: default`], ...o.values.map((v) => [v.id, `${o.label}: ${v.label}`])], optionValue(role, o.id)))))),
+      h("td", {}, mode));
+  });
+  return h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["Step", "Provider", "Model", "Options", "Permission mode"].map((t) => h("th", {}, t)))), h("tbody", {}, rows)));
+}
+
+// ---- Models ----
+async function viewModels() {
+  const C = app.constants;
+  let name = app.profiles.includes(C.DEFAULT_PROFILE) ? C.DEFAULT_PROFILE : app.profiles[0];
+  let cfg = null, meta = {};
+  const editor = h("div", {}), error = h("p", { class: "error", role: "alert" }), picker = h("div", { class: "row" });
+  fill(main, h("h1", {}, "Models"), h("p", { class: "lede" }, "Model profiles: the model, effort and permission mode of each step. A harness, a project or one run picks a profile by name."), picker, editor);
+  if (!name) return void fill(editor, h("p", { class: "muted" }, "No model profiles yet. ./install.sh copies the shipped ones (default, quick, v5) to ~/.t3/harness/models."));
+  const draw = () => {
+    const description = h("input", { type: "text", value: meta.description ?? "", "aria-label": "Description", style: "width:100%", oninput: (e) => (meta.description = e.target.value) });
+    const saveAs = h("input", { type: "text", placeholder: "new-profile-name", "aria-label": "New profile name" });
+    const save = h("button", { class: "primary", onclick: () => busy(save, error, async () => {
+      await api("PUT", "/api/model", { name, inherits: meta.inherits, description: meta.description, effective: cfg });
+      toast("Saved. New runs use it; runs already started keep their models.");
+    }) }, `Save "${name}"`);
+    const copy = h("button", { onclick: () => busy(copy, error, async () => {
+      const next = saveAs.value.trim();
+      await api("PUT", "/api/model", { name: next, create: true, inherits: name, description: "", effective: cfg });
+      app.profiles = [...new Set([...app.profiles, next])].sort(); name = next; toast(`Saved as "${next}"`); await load();
+    }) }, "Save as a new profile");
+    fill(editor,
+      meta.inherits ? h("p", { class: "caption" }, `Follows "${meta.inherits}" wherever it is not changed here.`) : null,
+      h("label", { class: "field" }, h("span", {}, "Description"), description),
+      h("h2", {}, "Steps"),
+      roleTable(cfg, draw),
+      h("div", { class: "row actions" }, save, saveAs, copy), error);
+  };
+  const load = async () => {
+    error.textContent = ""; fill(editor, h("p", { class: "muted" }, "Loading…"));
+    fill(picker, h("label", { class: "row" }, "Profile", profileSelect(name, (v) => { name = v; load(); }, "Model profile")));
+    try { const d = await api("GET", `/api/model?name=${encodeURIComponent(name)}`); cfg = d.effective; meta = d; draw(); }
+    catch (e) { fill(editor, h("p", { class: "error" }, e.message)); }
+  };
+  await load();
+}
+const ROLE_LABELS = { planReview: "plan check", memory: "project memory" };
+const STAGE_LABELS = { clarify: "Clarifying questions", decisions: "Owner decisions", planCheck: "Plan check by a second model", memory: "Project memory", planApproval: "Plan approval", design: "Mockups", simplify: "Simplify pass", coderabbit: "CodeRabbit review", polish: "UI polish", verify: "CodeRabbit Verify", pr: "Pull request", merge: "Merge", deploy: "Deploy" };
+const LIMIT_LABELS = { planVersions: "Plan versions", reviewRounds: "Review rounds", testRounds: "Test rounds", testQuestions: "Tester's questions", laterQuestions: "Builder's questions" };
+const DESIGN_IN_LABELS = { html: "HTML", paper: "Paper" };
 
 // ---- Prompts ----
+let promptsPreset = null; // { name, project }: set by the Workflow page's Edit, read once by the Prompts view
 async function viewPrompts() {
-  let project = "", name = "common", prompts = [];
+  let project = promptsPreset?.project ?? "", name = promptsPreset?.name ?? "common", prompts = [];
+  promptsPreset = null;
   const names = h("ul", { class: "names" }), area = h("textarea", { class: "code", spellcheck: false, "aria-label": "Prompt text" });
   const info = h("p", { class: "caption" }), error = h("p", { class: "error", role: "alert" });
   const reset = h("button", { onclick: () => busy(reset, error, async () => { await api("POST", "/api/prompt/reset", { name, project }); toast("Back to the shared prompt"); await load(); }) }, "Use the shared prompt again");
@@ -389,13 +463,80 @@ async function viewPrompts() {
   };
   const load = async () => { ({ prompts } = await api("GET", `/api/prompts${project ? `?project=${encodeURIComponent(project)}` : ""}`)); draw(); };
   fill(main, h("h1", {}, "Prompts"), h("p", { class: "lede" }, "What each step is told. Saved prompts apply to runs started afterwards."),
-    h("label", { class: "row" }, "Edit for", projectSelect("", (v) => { project = v; load().catch((e) => (error.textContent = e.message)); }, [["", "Every project (shared)"]])),
+    h("label", { class: "row" }, "Edit for", projectSelect(project, (v) => { project = v; load().catch((e) => (error.textContent = e.message)); }, [["", "Every project (shared)"]])),
     h("div", { class: "split" }, names, h("div", {}, info, area, h("div", { class: "row actions" }, save, reset), error)));
   await load();
 }
 
+// ---- Workflow ----
+// The run's steps in order for one harness (and optionally one project): on or off, model, effort, mode, prompt.
+async function viewWorkflow() {
+  let harness = app.harnesses.includes("full") ? "full" : app.harnesses[0] ?? "", project = "", selected = null, data = null;
+  const harnessPick = h("select", { "aria-label": "Harness", onchange: (e) => { harness = e.target.value; load(); } });
+  const summary = h("p", { class: "caption" }), flow = h("ol", { class: "flow" }), detail = h("div", { class: "step-detail", "aria-live": "polite" });
+  const error = h("p", { class: "error", role: "alert" });
+  fill(main, h("h1", {}, "Workflow"),
+    h("p", { class: "lede" }, "The steps of a harness run in the order they happen. Pick a step to read the prompt it is given."),
+    h("div", { class: "row wide" },
+      h("label", { class: "row" }, "Harness", harnessPick),
+      // Picking a project shows its own harness, profile, stages and prompt overrides.
+      h("label", { class: "row", style: "flex-wrap:nowrap" }, "Project", projectSelect("", (v) => { project = v; harness = ""; load(); }, [["", "None (shared settings)"]]))),
+    summary, error,
+    h("div", { class: "flow-split" }, flow, detail));
+
+  const meta = (s) => {
+    if (!s.on) return `off · ${STAGE_LABELS[s.stage] ?? s.stage} is turned off`;
+    if (s.kind === "ask") return "asks you";
+    if (s.kind === "code") return "runs without a model";
+    if (!s.model) return "no model set";
+    return [s.model.name, s.model.effort, s.mode, s.model.from !== s.role ? `from ${ROLE_LABELS[s.model.from] ?? s.model.from}` : null].filter(Boolean).join(" · ");
+  };
+  // `jump`: a person picked the step, so on a phone the prompt (drawn below the list) is scrolled into view.
+  const show = async (s, jump = false) => {
+    selected = s.id;
+    for (const b of flow.querySelectorAll("button")) b.setAttribute("aria-pressed", String(b.dataset.id === s.id));
+    const head = [h("h2", {}, s.label), h("p", { class: "caption" }, meta(s))];
+    if (!s.prompt) return void fill(detail, ...head, h("p", { class: "muted" }, s.kind === "ask" ? "A question for you, under Needs you. No prompt." : "A code step. No prompt."));
+    fill(detail, ...head, h("p", { class: "muted" }, "Loading…"));
+    try {
+      // Read on every click, so an edit made elsewhere shows here.
+      const { prompts } = await api("GET", `/api/prompts${project ? `?project=${encodeURIComponent(project)}` : ""}`);
+      if (selected !== s.id) return;
+      const p = prompts.find((x) => x.name === s.prompt);
+      const edit = h("button", { onclick: () => { promptsPreset = { name: s.prompt, project }; location.hash = "#prompts"; } }, `Edit ${s.prompt}.md`);
+      fill(detail, ...head,
+        h("p", { class: "caption mono" }, s.promptFile ?? `${s.prompt}.md`),
+        h("p", { class: "caption" }, `${p.overridden ? "This project's own version. " : ""}common.md is put before it.`),
+        h("pre", { class: "prompt" }, p.text || "(empty)"),
+        h("div", { class: "row actions" }, edit));
+      if (jump && matchMedia("(max-width: 760px)").matches) detail.scrollIntoView({ block: "start" });
+    } catch (e) { fill(detail, ...head, h("p", { class: "error" }, e.message)); }
+  };
+  const load = async () => {
+    error.textContent = "";
+    fill(flow, h("li", { class: "muted" }, "Loading…"));
+    try {
+      const q = new URLSearchParams({ ...(harness ? { harness } : {}), ...(project ? { project } : {}) });
+      data = await api("GET", `/api/workflow?${q}`);
+    } catch (e) { fill(flow); return void (error.textContent = e.message); }
+    harness = data.harness;
+    fill(harnessPick, ...options(app.harnesses.map((n) => [n, n]), harness));
+    fill(summary, `Models: ${data.models} · mockups in ${DESIGN_IN_LABELS[data.designIn] ?? data.designIn} · autopilot ${data.autopilot ? "on" : "off"} · `,
+      h("span", {}, `${data.steps.filter((s) => s.on).length} of ${data.steps.length} steps on`));
+    fill(flow, ...data.steps.map((s) => h("li", { class: [s.kind, s.on ? "" : "off"].join(" ").trim() },
+      h("span", { class: "node", "aria-hidden": "true" }),
+      h("button", { type: "button", "data-id": s.id, "aria-pressed": "false", onclick: () => show(s, true) },
+        h("span", { class: "label" }, s.label),
+        h("span", { class: "caption" }, meta(s)),
+        s.on && s.prompt ? h("span", { class: "caption mono" }, `${s.prompt}.md${s.overridden ? " (project)" : ""}`) : null))));
+    const again = data.steps.find((s) => s.id === selected) ?? data.steps.find((s) => s.on && s.prompt);
+    if (again) show(again); else fill(detail);
+  };
+  await load();
+}
+
 // ---- routing ----
-const VIEWS = { inbox: viewInbox, runs: viewRuns, new: viewNew, harness: viewHarness, prompts: viewPrompts };
+const VIEWS = { inbox: viewInbox, runs: viewRuns, new: viewNew, workflow: viewWorkflow, harness: viewHarness, models: viewModels, prompts: viewPrompts };
 async function route() {
   clearInterval(pollTimer);
   const view = VIEWS[location.hash.slice(1)] ? location.hash.slice(1) : "inbox";

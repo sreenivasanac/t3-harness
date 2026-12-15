@@ -2,7 +2,8 @@
 # Installs the harness into T3 Code's folders.
 #   - the workflow file is replaced (the old one is kept beside it as harness.ts.bak-<date> if it differs, or as
 #     harness-v<N>.ts while runs that started on it are unfinished)
-#   - harness presets and prompts are copied where you have none. One that differs from this repo's version is
+#   - the frozen v5 workflow (harness-v5, for benchmarks) and its own prompts and presets are always replaced
+#   - model profiles, harness presets and prompts are copied where you have none. One that differs from this repo's version is
 #     kept and listed; UPDATE=1 replaces those too, keeping each old file beside it as <file>.bak-<date>
 #   - the skill and the `t3-harness-console` command are linked, so `git pull` updates them
 set -eu
@@ -12,7 +13,7 @@ HARNESS_HOME="$T3_HOME/harness"
 BIN_DIR="${BIN_DIR:-$HOME/.local/bin}"
 if [ -d "$HOME/.agents/skills" ]; then SKILLS="$HOME/.agents/skills"; else SKILLS="$HOME/.claude/skills"; fi
 
-mkdir -p "$T3_HOME/workflows" "$HARNESS_HOME/harnesses" "$HARNESS_HOME/prompts" "$BIN_DIR" "$SKILLS"
+mkdir -p "$T3_HOME/workflows" "$HARNESS_HOME/models" "$HARNESS_HOME/harnesses" "$HARNESS_HOME/prompts" "$BIN_DIR" "$SKILLS"
 
 target="$T3_HOME/workflows/harness.ts"
 # T3 Code rejects a workflow file that drops a version with unfinished runs, and keeps running the old file.
@@ -48,9 +49,14 @@ if [ -f "$target" ] && ! cmp -s "$target" "$REPO/workflow/harness.ts"; then
 fi
 cp "$REPO/workflow/harness.ts" "$target"
 echo "workflow   $target"
+# Harness v5, frozen as its own workflow for before/after benchmarks; it reads only its own snapshot.
+mkdir -p "$HARNESS_HOME/v5"
+cp -R "$REPO/harness/v5/." "$HARNESS_HOME/v5/"
+cp "$REPO/workflow/harness-bench-v5.ts" "$T3_HOME/workflows/harness-bench-v5.ts"
+echo "workflow   $T3_HOME/workflows/harness-bench-v5.ts (harness-v5, frozen)"
 
 differs=0
-for kind in harnesses prompts; do
+for kind in models harnesses prompts; do
   for f in "$REPO/harness/$kind"/*.*; do
     dest="$HARNESS_HOME/$kind/$(basename "$f")"
     if [ ! -e "$dest" ]; then cp "$f" "$dest"; echo "added      $dest"
@@ -76,3 +82,46 @@ command -v t3 >/dev/null 2>&1 || echo "note: the t3 command was not found; insta
 command -v plannotator >/dev/null 2>&1 || echo "note: plannotator was not found; inline plan and mockup reviews need it (https://github.com/backnotprop/plannotator). Everything else works without it."
 [ "$differs" = "1" ] && echo "note: a new version of the workflow may need the newer prompts and presets listed as 'differs' above."
 echo "Done. Run: t3-harness-console"
+
+# ---- Harness Console as a login service (macOS) ----
+# Keeps the Console running across sleep, logout and crashes, so open Plannotator reviews come back (C1).
+# Idempotent: the plist is rewritten and the service reloaded on every install. NO_LAUNCHD=1 skips it.
+# The service logs to $HARNESS_HOME/console.log without the token; `t3-harness-console` prints the sign-in link.
+if [ "$(uname)" = "Darwin" ] && [ "${NO_LAUNCHD:-0}" != "1" ]; then
+  LABEL="com.pragnyalabs.t3-harness-console"
+  PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+  NODE_BIN=$(command -v node || true)
+  if [ -z "$NODE_BIN" ]; then
+    echo "note: node was not found, so the Console service was not installed. Start it by hand: t3-harness-console"
+  else
+    mkdir -p "$HOME/Library/LaunchAgents"
+    # launchd starts with a bare PATH: give it the folders of t3, plannotator, Homebrew and this node.
+    SERVICE_PATH="$BIN_DIR:$HOME/.local/bin:/opt/homebrew/bin:$(dirname "$NODE_BIN"):/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    cat > "$PLIST" <<PLIST_EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$LABEL</string>
+  <key>ProgramArguments</key>
+  <array><string>$NODE_BIN</string><string>$REPO/bin/t3-harness-console</string></array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>$SERVICE_PATH</string>
+    <key>HARNESS_CONSOLE_SERVICE</key><string>1</string>
+    <key>T3CODE_HOME</key><string>$T3_HOME</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>Umask</key><integer>63</integer>
+  <key>StandardOutPath</key><string>$HARNESS_HOME/console.log</string>
+  <key>StandardErrorPath</key><string>$HARNESS_HOME/console.log</string>
+</dict>
+</plist>
+PLIST_EOF
+    launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+    # bootout returns before the old service is fully gone; one retry covers that.
+    if launchctl bootstrap "gui/$(id -u)" "$PLIST" 2>/dev/null || { sleep 2; launchctl bootstrap "gui/$(id -u)" "$PLIST"; }; then echo "service    $PLIST (Console log: $HARNESS_HOME/console.log)"
+    else echo "note: launchctl could not load $PLIST; start the Console by hand: t3-harness-console"; fi
+  fi
+fi

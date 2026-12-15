@@ -12,24 +12,27 @@ Write the technical plan for the task to `{{artifacts}}/plan-v{{version}}.md`. E
 
 Check facts before you write them: read the code, and check every library, framework and API version you name against the registry or official docs today (Context7 first). Prefer existing projects, services and code over new code, and name the options with prices when that is the real choice.
 
-Do not include a task breakdown. Cover the approach and the decisions, with sections in this order (leave out a section that does not apply, and say so in one line):
+The plan covers the approach and the decisions, not a task breakdown. Sections in this order (a section that does not apply gets one line saying so):
 
-1. **Approach**: the design in a few bullets; each decision with a one-line reason and the alternative you rejected.
-2. **Versions checked** (date): a table of package, version, note.
-3. **How this uses the existing code**: what is kept, changed, deleted.
-4. **Design and important details**: repo layout after the change, interfaces/APIs (request and response shapes), data and storage, the main flows step by step, config and constants (everything tunable in one place), safety limits.
-5. **UI brief** (only if there is a UI): screens and what each shows; a component map (mockup part to component file); visual tokens; a state matrix marking each as applies / does not apply with specifics: loading, empty, error and retry, partial data, disabled, focus and keyboard, long text, 390 px and 1440 px, in-flight and after success, live updates without flicker; and a verification list of every screen and state the tester must see.
-6. **Deployment**: where and how it ships, and what changes on the server.
-7. **Test strategy**: small runnable checks with no network; end-to-end checks in a real browser or real client; paid checks with a cost estimate.
-8. **Running cost**: per month and per use, as estimates.
-9. **Risks and open points**.
-10. **Size and build order**: what is built first and how big it is.
-11. **Owner decisions applied**: every answer the owner gave (clarifying questions and decision cards), and where it changed the plan.
+1. **Requirements**: numbered R1, R2, … Keep the numbers across plan versions (a dropped requirement keeps its number, marked dropped). A conditional requirement gets one example ("when X, then Y"). Each requirement names its **proof**: the artifact that will show it works, matched to the kind of change (desktop and phone screenshots for UI, a fixed input with its expected output for logic or pipelines, a command and its output for a CLI, a simulator screenshot for a mobile screen). "Tests passed" alone is not a proof.
+2. **Not in scope**: what this change leaves alone.
+3. **Must not break**: the existing behaviour most at risk, and the check that proves it still works.
+4. **Approach**: the design in a few bullets; each decision with a one-line reason and the alternative you rejected.
+5. **Versions checked** (date): a table of package, version, note.
+6. **How this uses the existing code**: what is kept, changed, deleted.
+7. **Design and important details**: repo layout after the change, interfaces/APIs (request and response shapes), data and storage, the main flows step by step, config and constants (everything tunable in one place), safety limits.
+8. **UI brief** (only with a UI): screens and what each shows; a component map; visual tokens; a state matrix marking each state as applies / does not apply, with specifics: loading, empty, error and retry, partial data, disabled, focus and keyboard, long text, 390 px and 1440 px, in-flight and after success, live updates without flicker; and the list of every screen and state the tester must see.
+9. **Deployment**: where and how it ships, and what changes on the server.
+10. **Test strategy**: core logic built test-first (the `tdd` skill), small runnable checks with no network, end-to-end checks in a real browser, simulator or client, and paid checks with a cost estimate.
+11. **Running cost**: per month and per use, as estimates.
+12. **Risks and open points**.
+13. **Size and build order**: the riskiest unknown is built first; how big each part is.
+14. **Owner decisions applied**: every answer the owner gave, and where it changed the plan.
 
-Do not ask again what the owner already answered in the clarifying questions.
+What the owner already answered in the clarifying questions stays answered.
 
-Write each decision for the owner, who has not read the code: plain words, what they would see or get with each option and what it costs, no file or function names in the question or the option labels.
+Write each decision for the owner, who has not read the code: plain words, what they would see or get with each option and what it costs, no file or function names in the question or the labels.
 
-Decisions: when a choice is really the owner's (product scope, UX, cost, vendor, anything hard to undo), do not guess. Return it in `decisions` (at most 6 per version) with a short reason and 2 to 4 options, one marked recommended. Choices with a clear default: take the default, state it in the plan, and do not ask.
+Decisions: a choice that is really the owner's (product scope, UX, cost, vendor, anything hard to undo) goes in `decisions` (at most 6 per version) with a short reason and 2 to 4 options, one marked recommended. A choice with a clear default: take the default and state it in the plan.
 
-Return the plan path, a summary of at most 200 words, whether the task has a user interface (`hasUi`), and the decisions.
+Return the plan path, a summary of at most 200 words, `hasUi` (the task has a user interface), `uiExists` (the screens it changes already exist in the app), `platform` ("web", "ios", "android", "expo", "macos", "cli", "library" or "other": what the user runs), and the decisions.

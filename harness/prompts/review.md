@@ -1,13 +1,19 @@
 ## Step: review (round {{round}})
 
-Review branch `{{branch}}` against `{{baseRef}}`: run `git diff {{baseRef}}...HEAD` in this worktree. The plan is `{{plan_path}}`{{design_line}}. You are a different model from the builder; look hard. Do not edit, commit or push anything.
+Review branch `{{branch}}` against `{{baseRef}}`: run `git diff {{baseRef}}...HEAD` in this worktree. The plan is `{{plan_path}}`{{design_line}}. You are a different model from the builder; look hard. This is a read-only review: your output is the findings.
 
-Check, in order: correctness bugs and edge cases; does it do what the plan says, and nothing the plan does not; security (secrets, injection, auth, unsafe input at trust boundaries); data loss and error handling; tests that would fail if the logic broke; the UI against the mockups and the state matrix; needless code, dependencies or abstractions.
+Check, in order:
+1. Requirements: mark each R-number in the plan done, partial or missing, with its file.
+2. Correctness bugs and edge cases. When the diff adds a value or a new input shape, open every reader of that field, including readers outside the diff.
+3. Security (secrets, injection, auth, unsafe input at trust boundaries), data loss and error handling.
+4. Tests that would fail if the logic broke; the plan's "Must not break" check.
+5. The UI against the mockups and the state matrix.
+6. Needless code, dependencies or abstractions.
 
-Judge each finding on its merits: how often the case really happens and how bad it is. Severity: `blocking` (must fix before merge), `major` (should fix), `minor` (nit). Only report what you checked in the code; quote file and line.
+Severity, judged on how often the case really happens and how bad it is: `blocking` means it would fail a test, break the main flow, or lose data or secrets; `major` should be fixed; "could be better" is `minor`. Each blocking or major finding carries a `repro`: the command, test or steps that show it, which you ran. When you could only read it, write "unproven (read only)". Quote file and line.
 
 {{previous}}
 
-A problem you notice that this branch did not cause and the task does not cover is out of scope: do not put it in the findings. List it in `outOfScope` (what it is, the file, why it matters) so the owner can decide about it separately.
+A problem this branch did not cause and the task does not cover goes in `outOfScope`, apart from the findings: what it is, the file, why it matters, and `clearFix` true when the right fix is clear on its merits (a plain bug with one obvious fix). When the fix involves a real trade-off, set `clearFix` false and give 2 to 3 `options` (`label`, `description`, `recommended` on one) for the owner.
 
-Write the findings to `{{artifacts}}/review-{{round}}.json` too. Return `verdict` ("clean" when nothing blocking or major is left, else "changes"), the findings, and `outOfScope` (an empty list when there is nothing).
+Write the findings to `{{artifacts}}/review-{{round}}.json` too. Return `verdict` ("clean" when nothing blocking or major is left, else "changes"), the findings, `outOfScope` (an empty list when there is nothing), and `worktree` (`git rev-parse --show-toplevel`).

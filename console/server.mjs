@@ -13,9 +13,9 @@ import { basename, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import {
-  ROLES, OPTIONAL_ROLES, RUNTIME_MODES, STAGES, LIMITS, PROMPTS,
-  merge, diff, validateConfig, validName, fromPlannotator, parseGateOutput, isInside, clip,
-  EFFORT_OPTION, stepRole, effortOf,
+  ROLES, OPTIONAL_ROLES, ROLE_FALLBACK, RUNTIME_MODES, STAGES, LIMITS, PROMPTS, DESIGN_IN, WORKFLOW_STEPS,
+  merge, diff, validateConfig, validateProfile, validName, fromPlannotator, parseGateOutput, isInside, clip,
+  EFFORT_OPTION, stepRole, effortOf, mergeChain, mergeRoles, roleIn,
 } from "./public/shared.mjs";
 
 // ---- configuration (everything tunable in one place) ----
@@ -28,6 +28,11 @@ const PLANNOTATOR_BIN = process.env.PLANNOTATOR_BIN ?? "plannotator";
 const WORKFLOW = "harness";
 const TOKEN_FILE = join(HARNESS_HOME, "console-token");
 const EXTRA_PROJECTS_FILE = join(HARNESS_HOME, "console-projects.json"); // folders typed by hand
+// Plannotator reviews that were open, so a restart (sleep, launchd, a crash) reopens them with their drafts.
+const OPEN_REVIEWS_FILE = join(HARNESS_HOME, "console-reviews.json");
+const DEFAULT_PROFILE = "default"; // same as workflow/harness.ts
+// Set by the launchd service: the log is a file, so the start line leaves out the token.
+const AS_SERVICE = process.env.HARNESS_CONSOLE_SERVICE === "1";
 const PUBLIC = join(dirname(fileURLToPath(import.meta.url)), "public");
 const MAX_BODY = 2 * 1024 * 1024;
 const MAX_REVIEW_FILES = 40;
@@ -112,18 +117,49 @@ function listProviders() {
   return out.sort((a, b) => a.name.localeCompare(b.name));
 }
 
-// ---- harness files ----
-const harnessFile = (name) => join(HARNESS_HOME, "harnesses", `${name}.json`);
-const harnessNames = () => {
-  const dir = join(HARNESS_HOME, "harnesses");
+// ---- harness and model-profile files ----
+// kind "harnesses" (presets) or "models" (model profiles); both follow "inherits" like workflow/harness.ts loadChain().
+const KIND_LABEL = { harnesses: "harness", models: "model profile" };
+const chainFile = (kind, name) => join(HARNESS_HOME, kind, `${name}.json`);
+const chainNames = (kind) => {
+  const dir = join(HARNESS_HOME, kind);
   return existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5)).sort() : [];
 };
-function loadHarness(name, seen = []) {
-  need(!seen.includes(name), `harness "inherits" loop: ${[...seen, name].join(" > ")}`);
-  need(existsSync(harnessFile(name)), `no harness named "${name}"`, 404);
-  const own = readJson(harnessFile(name));
-  return own.inherits ? merge(loadHarness(own.inherits, [...seen, name]), own) : own;
+function loadChain(kind, name, seen = []) {
+  need(!seen.includes(name), `${KIND_LABEL[kind]} "inherits" loop: ${[...seen, name].join(" > ")}`);
+  need(existsSync(chainFile(kind, name)), `no ${KIND_LABEL[kind]} named "${name}"`, 404);
+  const own = readJson(chainFile(kind, name));
+  return own.inherits ? mergeChain(loadChain(kind, own.inherits, [...seen, name]), own) : own;
 }
+const harnessFile = (name) => chainFile("harnesses", name);
+const harnessNames = () => chainNames("harnesses");
+const loadHarness = (name) => loadChain("harnesses", name);
+const profileNames = () => chainNames("models");
+const loadProfile = (name) => loadChain("models", name);
+
+// Saves `effective` as the difference from its parent, so a child keeps following its parent where it does not differ.
+// Refuses an unknown parent and an "inherits" loop before anything is written.
+function saveChain(kind, b, validate) {
+  need(validName(b.name), "name: lowercase letters, digits and dashes");
+  const error = validate(b.effective ?? {});
+  need(!error, error);
+  const inherits = b.inherits || null;
+  need(!(b.create && existsSync(chainFile(kind, b.name))), `a ${KIND_LABEL[kind]} named "${b.name}" already exists`);
+  if (inherits) {
+    need(validName(inherits) && inherits !== b.name && existsSync(chainFile(kind, inherits)), `unknown parent ${KIND_LABEL[kind]}`);
+    // Walk up from the parent: reaching this file again would be a loop, and the file must not be written.
+    for (let up = inherits, seen = new Set(); up; up = readJson(chainFile(kind, up)).inherits) {
+      need(up !== b.name && !seen.has(up), `"${b.name}" cannot follow "${inherits}": that would be a loop`);
+      seen.add(up);
+    }
+  }
+  const { description: _d, inherits: _i, ...effective } = b.effective;
+  const own = inherits ? diff(loadChain(kind, inherits), effective) : effective;
+  writeJson(chainFile(kind, b.name), { ...(b.description ? { description: String(b.description) } : {}), ...(inherits ? { inherits } : {}), ...own });
+  return { saved: b.name };
+}
+// A harness or project setting may name only a profile that exists.
+const knownProfile = (cfg) => need(cfg.models === undefined || profileNames().includes(cfg.models), `no model profile named "${cfg.models}"`);
 const projectFile = (project) => join(project, ".t3", "harness.json");
 
 async function projectPath(input) {
@@ -168,6 +204,26 @@ const answeredAt = new Map(); // "runId:name" -> time sent
 const children = new Set();
 for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => { for (const c of children) c.kill(); process.exit(0); });
 
+// Open reviews on disk: { runId, name, files }. An entry lives from "session ready" until Plannotator ends,
+// so a Console that stops mid-review (sleep, restart) finds it at the next start and reopens it.
+const savedReviews = () => { try { const v = readJson(OPEN_REVIEWS_FILE); return Array.isArray(v) ? v.filter((r) => r?.runId && r?.name) : []; } catch { return []; } };
+const keepReview = (runId, name, files) => writeJson(OPEN_REVIEWS_FILE, [...savedReviews().filter((r) => r.runId !== runId || r.name !== name), { runId, name, files }]);
+const dropReview = (runId, name) => writeJson(OPEN_REVIEWS_FILE, savedReviews().filter((r) => r.runId !== runId || r.name !== name));
+// Reopens each saved review whose question is still open; Plannotator offers its saved drafts back when the
+// same files reopen. T3 may not be up yet right after login, so the question list is retried for a while.
+const RESTORE_TRIES = 20, RESTORE_WAIT_MS = 30000;
+async function restoreReviews(left = RESTORE_TRIES) {
+  const saved = savedReviews();
+  if (!saved.length) return;
+  let questions;
+  try { questions = await t3json(["workflow", "questions"]); }
+  catch { if (left > 1) setTimeout(() => restoreReviews(left - 1), RESTORE_WAIT_MS).unref(); return; }
+  for (const r of saved) {
+    if (!questions.some((q) => q.runId === r.runId && q.name === r.name)) { dropReview(r.runId, r.name); continue; }
+    startReview(r.runId, r.name).catch((e) => console.error(`Could not reopen the review of ${r.name}: ${e.message}`));
+  }
+}
+
 // A run's project and files, found by looking for its folder in the known projects.
 // (`t3 workflow show` cuts long step results short, so the setup step's result cannot be parsed.)
 async function runPlace(runId) {
@@ -203,6 +259,14 @@ function runFiles(artifacts) {
 // A thread link reaches the page only as an http(s) URL.
 const webLink = (s) => { try { return ["http:", "https:"].includes(new URL(s).protocol) ? s : null; } catch { return null; } };
 
+// Display name and effort label from T3's provider lists; the raw slug and value when T3 no longer lists them.
+function modelLabel(providers, instanceId, slug, role) {
+  const m = providers.find((p) => p.instanceId === instanceId)?.models.find((x) => x.slug === slug) ?? providers.flatMap((p) => p.models).find((x) => x.slug === slug);
+  const effort = effortOf(role);
+  const label = effort && m?.options.find((o) => EFFORT_OPTION.test(o.id))?.values.find((v) => v.id === effort)?.label;
+  return { slug, name: m?.name ?? slug, effort: effort ? label ?? effort : null };
+}
+
 // Each step of a run with its model, permission mode and thread. A thread that still exists is the truth;
 // a removed one falls back to the run's recorded config.json. `recorded` and `threads` let the page say why
 // a value is missing ("none": no project or no agent steps, so threads were not read).
@@ -215,13 +279,7 @@ async function runSteps(steps, artifacts, project) {
     catch { threads = "unavailable"; }
   }
   const providers = listProviders();
-  // Display name and effort label from T3's provider lists; the raw slug and value when T3 no longer lists them.
-  const model = (instanceId, slug, role) => {
-    const m = providers.find((p) => p.instanceId === instanceId)?.models.find((x) => x.slug === slug) ?? providers.flatMap((p) => p.models).find((x) => x.slug === slug);
-    const effort = effortOf(role);
-    const label = effort && m?.options.find((o) => EFFORT_OPTION.test(o.id))?.values.find((v) => v.id === effort)?.label;
-    return { slug, name: m?.name ?? slug, effort: effort ? label ?? effort : null };
-  };
+  const model = (instanceId, slug, role) => modelLabel(providers, instanceId, slug, role);
   return {
     recorded: !!record, threads,
     steps: steps.map(({ name, kind, status, detail, startedAt = null, endedAt = null, threadId, environmentId }) => {
@@ -231,7 +289,7 @@ async function runSteps(steps, artifacts, project) {
       const roles = record?.exploreThread && ["explore", "clarify"].includes(name) ? null : stepRole(name);
       const roleName = roles?.find((r) => record?.roles?.[r]);
       const role = roleName ? record.roles[roleName] : null;
-      const recorded = role ? { model: model(role.instanceId, role.model, role), mode: record.runtimeModes?.[roles[0]] ?? "auto" } : {};
+      const recorded = role ? { model: model(role.instanceId, role.model, role), mode: roles.map((r) => record.runtimeModes?.[r]).find(Boolean) ?? "auto" } : {};
       if (environmentId) return { ...base, ...recorded, thread: "remote" };
       const t = byId.get(threadId);
       if (t) return { ...base, model: model(t.providerInstanceId, t.model, role?.model === t.model ? role : null), mode: t.runtimeMode ?? null, thread: "open", link: webLink(t.link) };
@@ -291,7 +349,7 @@ async function openReview(runId, name, key) {
   const ready = new Promise((ok, fail) => {
     const seen = (chunk) => {
       const m = /session ready:\s*(http:\/\/\S+)/.exec(String(chunk));
-      if (m) { review.url = m[1]; review.status = "open"; ok(); }
+      if (m && review.status === "starting") { review.url = m[1]; review.status = "open"; keepReview(runId, name, safe); ok(); }
     };
     child.stdout.on("data", (c) => { out += c; seen(c); });
     child.stderr.on("data", seen);
@@ -311,6 +369,7 @@ async function openReview(runId, name, key) {
   children.add(child);
   child.on("close", async () => {
     children.delete(child);
+    dropReview(runId, name); // the review ended (answered, dismissed or crashed): nothing to reopen
     if (review.status === "failed") return;
     const result = parseGateOutput(out);
     const value = fromPlannotator(result);
@@ -339,8 +398,8 @@ async function body(req) {
 
 const routes = {
   "GET /api/state": async () => ({
-    projects: await listProjects(), providers: listProviders(), harnesses: harnessNames(),
-    constants: { ROLES, OPTIONAL_ROLES, RUNTIME_MODES, STAGES, LIMITS, PROMPTS },
+    projects: await listProjects(), providers: listProviders(), harnesses: harnessNames(), profiles: profileNames(),
+    constants: { ROLES, OPTIONAL_ROLES, ROLE_FALLBACK, RUNTIME_MODES, STAGES, LIMITS, PROMPTS, DESIGN_IN, WORKFLOW_STEPS, DEFAULT_PROFILE },
   }),
   "GET /api/inbox": async () => ({ questions: await inbox() }),
   "POST /api/answer": async (_q, b) => ({ sent: await answer(b.runId, b.name, b.value) }),
@@ -357,6 +416,8 @@ const routes = {
     need(typeof b.task === "string" && b.task.trim().length >= 3, "describe the task");
     const input = { project, task: b.task.trim() };
     if (b.harness) { need(harnessNames().includes(b.harness), `no harness named "${b.harness}"`); input.harness = b.harness; }
+    // A model profile for this run only; left out, the run takes the project's, then the harness's.
+    if (b.models) { need(validName(b.models) && profileNames().includes(b.models), `no model profile named "${b.models}"`); input.models = b.models; }
     if (b.baseRef) { need(/^[\w./-]{1,200}$/.test(b.baseRef), "bad branch name"); input.baseRef = b.baseRef; }
     if (b.thread) { need(/^[\w:%.-]{1,300}$/.test(b.thread), "bad thread id"); input.thread = b.thread; }
     // Sent as true or false, so an unticked box turns off a harness's own autopilot setting too.
@@ -391,34 +452,58 @@ const routes = {
     return { name, inherits: own.inherits ?? null, description: own.description ?? "", effective: loadHarness(name) };
   },
   // Saves a harness as the difference from its parent, so "quick" keeps following "full" where it does not differ.
-  "PUT /api/harness": async (_q, b) => {
-    need(validName(b.name), "name: lowercase letters, digits and dashes");
-    const error = validateConfig(b.effective ?? {});
-    need(!error, error);
-    const inherits = b.inherits || null;
-    need(!(b.create && existsSync(harnessFile(b.name))), `a harness named "${b.name}" already exists`);
-    if (inherits) {
-      need(validName(inherits) && inherits !== b.name && existsSync(harnessFile(inherits)), "unknown parent harness");
-      // Walk up from the parent: reaching this harness again would be a loop, and the file must not be written.
-      for (let up = inherits, seen = new Set(); up; up = readJson(harnessFile(up)).inherits) {
-        need(up !== b.name && !seen.has(up), `"${b.name}" cannot follow "${inherits}": that would be a loop`);
-        seen.add(up);
-      }
-    }
-    const { description: _d, inherits: _i, ...effective } = b.effective;
-    const own = inherits ? diff(loadHarness(inherits), effective) : effective;
-    const file = { ...(b.description ? { description: String(b.description) } : {}), ...(inherits ? { inherits } : {}), ...own };
-    writeJson(harnessFile(b.name), file);
-    return { saved: b.name };
+  "PUT /api/harness": async (_q, b) => saveChain("harnesses", b, (cfg) => { knownProfile(cfg); return validateConfig(cfg); }),
+  "GET /api/models": async () => ({
+    profiles: profileNames().map((name) => { const own = readJson(chainFile("models", name)); return { name, description: own.description ?? "", inherits: own.inherits ?? null }; }),
+  }),
+  "GET /api/model": async (q) => {
+    const name = q.get("name");
+    need(validName(name), "bad model profile name");
+    const own = readJson(chainFile("models", name));
+    return { name, inherits: own.inherits ?? null, description: own.description ?? "", own, effective: loadProfile(name) };
   },
+  // Same as a harness: written as the difference from the parent profile, validated after the merge.
+  "PUT /api/model": async (_q, b) => saveChain("models", b, validateProfile),
   "PUT /api/project": async (_q, b) => {
     const project = await projectPath(b.path);
     need(harnessNames().includes(b.harness), `no harness named "${b.harness}"`);
     const error = validateConfig(b.effective ?? {});
     need(!error, error);
+    knownProfile(b.effective);
     const { description: _d, inherits: _i, ...effective } = b.effective;
     writeJson(projectFile(project), { harness: b.harness, ...diff(loadHarness(b.harness), effective) });
     return { saved: projectFile(project) };
+  },
+  // The Workflow page: every step in run order with what a run of this harness (in this project) would use.
+  // Files are read on every request, so an edit elsewhere shows on the next load.
+  "GET /api/workflow": async (q) => {
+    const project = q.get("project") ? await projectPath(q.get("project")) : null;
+    const local = project ? readJson(projectFile(project)) : {};
+    const harness = q.get("harness") || local.harness || "full";
+    need(validName(harness) && harnessNames().includes(harness), `no harness named "${harness}"`);
+    const { harness: _h, ...overrides } = local;
+    const cfg = merge(loadHarness(harness), overrides);
+    const models = cfg.models ?? DEFAULT_PROFILE;
+    const profile = loadProfile(models);
+    // Same order as setupRun: profile first, harness and project role overrides on top.
+    const effective = { roles: mergeRoles(profile.roles, cfg.roles), runtimeModes: { ...(profile.runtimeModes ?? {}), ...(cfg.runtimeModes ?? {}) } };
+    const providers = listProviders();
+    const prompts = new Map(readPrompts(project).map((p) => [p.name, p]));
+    return {
+      harness, models, project, designIn: cfg.designIn ?? "html", autopilot: !!cfg.autopilot,
+      steps: WORKFLOW_STEPS.map(({ match: _m, ...s }) => {
+        const on = !s.stage || (!!cfg.stages?.[s.stage] && !(s.id === "deploy" && cfg.deploy === false));
+        const r = s.role ? roleIn(effective, s.role) : null;
+        const p = s.prompt ? prompts.get(s.prompt) : null;
+        return {
+          ...s, on,
+          model: r?.role ? { ...modelLabel(providers, r.role.instanceId, r.role.model, r.role), instanceId: r.role.instanceId, from: r.from } : null,
+          mode: r ? r.mode : null,
+          promptFile: p ? (p.overridden ? promptFile(s.prompt, project) : promptFile(s.prompt)) : null,
+          overridden: p?.overridden ?? false,
+        };
+      }),
+    };
   },
   "GET /api/prompts": async (q) => ({ prompts: readPrompts(q.get("project") ? await projectPath(q.get("project")) : null) }),
   "PUT /api/prompt": async (_q, b) => {
@@ -500,8 +585,12 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`Harness Console: http://${HOST}:${PORT}/?t=${TOKEN}`);
-  console.log("Open that link once (in T3's browser panel or any browser); it sets a cookie and the token leaves the address bar.");
+  if (AS_SERVICE) console.log(`Harness Console running on http://${HOST}:${PORT} (run t3-harness-console to print the sign-in link)`);
+  else {
+    console.log(`Harness Console: http://${HOST}:${PORT}/?t=${TOKEN}`);
+    console.log("Open that link once (in T3's browser panel or any browser); it sets a cookie and the token leaves the address bar.");
+  }
+  restoreReviews();
 });
 server.on("error", (e) => {
   console.error(e.code === "EADDRINUSE" ? `Port ${PORT} is in use: the Console may already be running. Set HARNESS_CONSOLE_PORT to use another port.` : e.message);

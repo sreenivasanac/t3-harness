@@ -1,13 +1,16 @@
 // Pure helpers shared by the Console's server and page: no I/O and no Node imports,
 // so the browser loads this same file and `node --test console/test.mjs` covers it.
 
-export const ROLES = ["explore", "plan", "design", "build", "review", "test"];
-// Roles a harness may leave out: the workflow then uses another role's model (planReview: review).
-export const OPTIONAL_ROLES = ["planReview"];
+// Roles live in model profiles (~/.t3/harness/models/<name>.json), apart from the harness settings.
+export const ROLES = ["explore", "plan", "planReview", "design", "build", "review", "polish", "test", "risk", "memory"];
+// A profile may leave these out: the workflow then uses the fallback role's model (same as workflow/harness.ts).
+export const ROLE_FALLBACK = { planReview: "review", polish: "review", risk: "review", memory: "explore" };
+export const OPTIONAL_ROLES = Object.keys(ROLE_FALLBACK);
 export const RUNTIME_MODES = ["auto", "auto-accept-edits", "approval-required", "full-access"];
-export const STAGES = ["clarify", "planCheck", "planApproval", "design", "simplify", "coderabbit", "pr", "memory"];
-export const LIMITS = ["planVersions", "reviewRounds", "testRounds", "testQuestions"];
-export const PROMPTS = ["common", "explore", "clarify", "plan", "plancheck", "design", "build", "review", "fix", "simplify", "test", "coderabbit", "risk", "pr", "learn"];
+export const STAGES = ["clarify", "decisions", "planCheck", "planApproval", "design", "simplify", "coderabbit", "polish", "verify", "memory", "pr", "merge", "deploy"];
+export const LIMITS = ["planVersions", "reviewRounds", "testRounds", "testQuestions", "laterQuestions"];
+export const DESIGN_IN = ["html", "paper"];
+export const PROMPTS = ["common", "explore", "clarify", "plan", "plancheck", "design", "build", "review", "fix", "simplify", "polish", "test", "verify", "coderabbit", "risk", "pr", "deploy", "learn"];
 // T3 caps nothing we know of, but a huge reason is unreadable on a question card; the full text is saved beside the plan.
 export const MAX_REASON = 20000;
 
@@ -38,23 +41,45 @@ export function diff(parent, effective) {
   return out;
 }
 
-// Rejects a config the workflow would fail on, with a message a person can act on.
-export function validateConfig(cfg) {
-  for (const r of [...ROLES, ...OPTIONAL_ROLES]) {
-    const role = cfg.roles?.[r];
+// Rejects a model profile the workflow would fail on. `effective` is the profile after its "inherits" chain.
+export function validateProfile(effective) {
+  for (const r of ROLES) {
+    const role = effective.roles?.[r];
     if (!role && OPTIONAL_ROLES.includes(r)) continue;
     if (!role?.instanceId || !role?.model) return `step "${r}" needs a provider and a model`;
     if (!Array.isArray(role.options ?? [])) return `step "${r}": options must be a list`;
-    const mode = cfg.runtimeModes?.[r];
+    const mode = effective.runtimeModes?.[r];
     if (mode !== undefined && !RUNTIME_MODES.includes(mode)) return `step "${r}": unknown permission mode "${mode}"`;
   }
+  return null;
+}
+
+// Rejects harness settings the workflow would fail on, with a message a person can act on.
+// Roles here are optional overrides on top of the profile (one field of one role is enough).
+export function validateConfig(cfg) {
+  if (cfg.models !== undefined && !validName(cfg.models)) return `model profile "${cfg.models}" is not a valid name`;
+  if (cfg.designIn !== undefined && !DESIGN_IN.includes(cfg.designIn)) return `designIn must be one of ${DESIGN_IN.join(", ")}`;
+  for (const [r, role] of Object.entries(cfg.roles ?? {})) {
+    if (!ROLES.includes(r)) return `unknown step "${r}"`;
+    if (role?.options !== undefined && !Array.isArray(role.options)) return `step "${r}": options must be a list`;
+  }
+  for (const [r, mode] of Object.entries(cfg.runtimeModes ?? {})) if (!RUNTIME_MODES.includes(mode)) return `step "${r}": unknown permission mode "${mode}"`;
   for (const s of Object.keys(cfg.stages ?? {})) if (typeof cfg.stages[s] !== "boolean") return `stage "${s}" must be on or off`;
   if (cfg.autopilot !== undefined && typeof cfg.autopilot !== "boolean") return "autopilot must be on or off";
+  if (cfg.deploy !== undefined && typeof cfg.deploy !== "boolean") return "deploy must be on or off";
   for (const l of LIMITS) {
     const n = cfg.limits?.[l];
-    if (!Number.isInteger(n) || n < 1 || n > 20) return `limit "${l}" must be a whole number from 1 to 20`;
+    if (n === undefined && l === "laterQuestions") continue;
+    if (!Number.isInteger(n) || n < 0 || n > 20) return `limit "${l}" must be a whole number from 0 to 20`;
   }
   return null;
+}
+
+// Per-role merge: an override of one field of a role keeps the role's other fields.
+export function mergeRoles(base = {}, over = {}) {
+  const out = { ...base };
+  for (const [r, v] of Object.entries(over ?? {})) out[r] = { ...(base[r] ?? {}), ...v };
+  return out;
 }
 
 export const validName = (s) => typeof s === "string" && /^[a-z0-9][a-z0-9-]{0,40}$/.test(s);
@@ -112,9 +137,11 @@ export function stepRole(name) {
   if (/^plancheck-v\d/.test(n)) return ["planReview", "review"]; // before plan-v: both start with "plan"
   if (/^plan-v\d/.test(n)) return ["plan"];
   if (/^design-v\d/.test(n)) return ["design"];
-  if (["build", "simplify", "coderabbit", "pr"].includes(n) || n.startsWith("fix-")) return ["build"];
-  if (/^review-\d/.test(n) || n === "risk") return ["review"];
-  if (/^test-\d/.test(n)) return ["test"];
+  if (/^polish-\d/.test(n)) return ["polish", "review"];
+  if (["build", "simplify", "coderabbit", "pr", "deploy"].includes(n) || n.startsWith("fix-") || n.startsWith("build-")) return ["build"];
+  if (/^review-\d/.test(n)) return ["review"];
+  if (n === "risk") return ["risk", "review"];
+  if (/^test-\d/.test(n) || n === "verify" || n === "verify-setup") return ["test"];
   if (n === "learn") return ["memory", "explore"];
   return null;
 }
@@ -154,5 +181,48 @@ export function openLatest({ load, draw, fail, loading, isLive, alive, startPoll
       // A failed refresh keeps what is drawn and tries again on the next tick.
       try { const next = await load(id); if (current()) { update(next); if (!isLive(next)) stopPoll(); } } catch {} finally { busy = false; }
     });
+  };
+}
+
+// ---- model profiles ----
+// One step of an "inherits" chain, as workflow/harness.ts loadChain() does it: two-level merge, roles per role.
+export const mergeChain = (parent, own) => ({ ...merge(parent, own), roles: mergeRoles(parent?.roles, own?.roles) });
+
+// ---- workflow map ----
+// The steps of workflow/harness.ts in the order a run meets them, for the Workflow page.
+// stage: the stages key that turns the step off (null: always runs). role: whose model it uses (null: no agent).
+// kind: "agent", "ask" (a question for the owner) or "code". `match` is the call site in harness.ts; console/test.mjs
+// checks that each one is there and in this order, so a reordered workflow fails the tests instead of drifting.
+export const WORKFLOW_STEPS = [
+  { id: "preflight", label: "Preflight checks", kind: "code", stage: null, role: null, prompt: null, match: 'step("preflight"' },
+  { id: "explore", label: "Explore", kind: "agent", stage: null, role: "explore", prompt: "explore", match: 'must("explore"' },
+  { id: "clarify", label: "Clarifying questions", kind: "agent", stage: "clarify", role: "explore", prompt: "clarify", match: 'must("clarify"' },
+  { id: "plan", label: "Plan", kind: "agent", stage: null, role: "plan", prompt: "plan", match: 'must("plan-v1"' },
+  { id: "decide", label: "Owner decisions", kind: "ask", stage: "decisions", role: null, prompt: null, match: "askOne(`decide-v" },
+  { id: "plancheck", label: "Plan check", kind: "agent", stage: "planCheck", role: "planReview", prompt: "plancheck", match: "yield* checkPlan(" },
+  { id: "design", label: "Mockups (UI tasks)", kind: "agent", stage: "design", role: "design", prompt: "design", match: "must(`design-v" },
+  { id: "approve", label: "Plan approval", kind: "ask", stage: "planApproval", role: null, prompt: null, match: "ask(`approve-v" },
+  { id: "build", label: "Build", kind: "agent", stage: null, role: "build", prompt: "build", match: 'must("build"' },
+  { id: "review", label: "Cross-vendor review, fixed by the builder", kind: "agent", stage: null, role: "review", prompt: "review", match: "must(`review-" },
+  { id: "simplify", label: "Simplify", kind: "agent", stage: "simplify", role: "build", prompt: "simplify", match: 'maybe("simplify"' },
+  { id: "scope", label: "Out-of-scope fixes", kind: "agent", stage: null, role: "build", prompt: "fix", match: 'handleScope("scope"' },
+  { id: "coderabbit", label: "CodeRabbit", kind: "agent", stage: "coderabbit", role: "build", prompt: "coderabbit", match: 'maybe("coderabbit"' },
+  { id: "polish", label: "UI polish (UI tasks)", kind: "agent", stage: "polish", role: "polish", prompt: "polish", match: 'maybe("polish-1"' },
+  { id: "test", label: "Test, fixed by the builder", kind: "agent", stage: null, role: "test", prompt: "test", match: "must(`test-" },
+  { id: "verify", label: "CodeRabbit Verify (web)", kind: "agent", stage: "verify", role: "test", prompt: "verify", match: 'maybe("verify"' },
+  { id: "risk", label: "Risk score", kind: "agent", stage: "pr", role: "risk", prompt: "risk", match: 'maybe("risk"' },
+  { id: "learn", label: "Project memory", kind: "agent", stage: "memory", role: "memory", prompt: "learn", match: 'maybe("learn"' },
+  { id: "pr", label: "Pull request", kind: "agent", stage: "pr", role: "build", prompt: "pr", match: 'must("pr"' },
+  { id: "merge", label: "Merge", kind: "code", stage: "merge", role: null, prompt: null, match: 'step("merge"' },
+  { id: "deploy", label: "Deploy (web)", kind: "agent", stage: "deploy", role: "build", prompt: "deploy", match: 'maybe("deploy"' },
+];
+
+// The model a role runs with in an effective profile: its own, or its fallback's (workflow's roleOf/modeOf).
+export function roleIn(profile, r) {
+  const own = profile?.roles?.[r], fb = ROLE_FALLBACK[r];
+  return {
+    role: own ?? (fb ? profile?.roles?.[fb] : undefined) ?? null,
+    mode: profile?.runtimeModes?.[r] ?? (fb ? profile?.runtimeModes?.[fb] : undefined) ?? "auto",
+    from: own ? r : fb ?? r,
   };
 }

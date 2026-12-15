@@ -1,14 +1,17 @@
 ## Step: plan check (version {{version}})
 
-The planner wrote `{{plan_path}}`. You are a different model. Check the plan before the owner sees it. Do not edit the plan or any other file except the findings file below.
+The planner wrote `{{plan_path}}`. You are a different model. Check the plan before the owner approves it. The plan stays as it is: your output is the findings file below.
 
 {{clarifications}}
 
+{{notes}}
+
 Check, against the task, the owner's answers above and the code itself:
 - Facts about the code: every file, function, command, table or setting the plan names exists and behaves as the plan says. Open them.
-- Requirements: each thing the task asks for is covered, and nothing the owner decided is contradicted.
+- Requirements: each thing the task asks for has an R-number and a proof, and nothing the owner decided is contradicted.
+- Failure paths: for each new flow, name one realistic way it fails in production. If that failure has no test, no error handling, and the user would not see it, the finding is blocking.
 - Versions: each library or API version named is real and current (Context7 first).
-- Gaps: states the UI brief leaves out, error handling, data migration, what happens on failure.
+- Gaps: states the UI brief leaves out, data migration, what happens on failure, the "Must not break" check.
 - Size: anything built that the task does not need, or a simpler way the existing code already offers.
 - Test strategy: would its checks fail if the main logic broke?
 

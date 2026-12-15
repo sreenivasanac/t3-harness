@@ -1,0 +1,5 @@
+## Step: simplify
+
+Make one simplification pass over this branch's diff against `{{baseRef}}` without changing behaviour: delete dead code and needless abstractions, reuse existing helpers, merge duplicates, shorten what can be shorter. Use the simplify or ponytail skill if you have one. Rerun the checks and commit. If nothing is worth changing, change nothing.
+
+Return a summary of what changed.

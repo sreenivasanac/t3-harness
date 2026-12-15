@@ -1,44 +1,112 @@
 // Run: node --test console/test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
-import { merge, diff, validateConfig, toAnswer, fromPlannotator, parseGateOutput, isInside, clip, MAX_REASON, duration, stepRole, effortOf, openLatest } from "./public/shared.mjs";
+import { merge, diff, validateConfig, validateProfile, mergeChain, roleIn, WORKFLOW_STEPS, STAGES, ROLES, OPTIONAL_ROLES, ROLE_FALLBACK, PROMPTS, toAnswer, fromPlannotator, parseGateOutput, isInside, clip, MAX_REASON, duration, stepRole, effortOf, openLatest } from "./public/shared.mjs";
 import { readFileSync } from "node:fs";
 
-const full = JSON.parse(readFileSync(new URL("../harness/harnesses/full.json", import.meta.url)));
+const read = (rel) => JSON.parse(readFileSync(new URL(rel, import.meta.url)));
+const full = read("../harness/harnesses/full.json");
+const quick = read("../harness/harnesses/quick.json");
+const profiles = Object.fromEntries(["default", "quick", "v5"].map((n) => [n, read(`../harness/models/${n}.json`)]));
+// Same as the server's loadChain: follow "inherits" up to the root.
+const effectiveProfile = (n) => (profiles[n].inherits ? mergeChain(effectiveProfile(profiles[n].inherits), profiles[n]) : profiles[n]);
 
 test("diff is the inverse of merge", () => {
   const edited = structuredClone(full);
-  edited.roles.review = { instanceId: "grok", model: "grok-4.7", options: [] };
+  edited.models = "v5";
   edited.stages.design = false;
   edited.limits.testRounds = 1;
   const d = diff(full, edited);
-  assert.deepEqual(Object.keys(d).sort(), ["limits", "roles", "stages"]);
-  assert.deepEqual(Object.keys(d.roles), ["review"]);
+  assert.deepEqual(Object.keys(d).sort(), ["limits", "models", "stages"]);
   assert.deepEqual(merge(full, d), edited);
   assert.deepEqual(diff(full, full), {});
 });
 
-test("the shipped harness is valid, a broken one is not", () => {
+test("the shipped harnesses are valid, a broken one is not", () => {
   assert.equal(validateConfig(full), null);
-  const bad = structuredClone(full); bad.roles.test.model = "";
-  assert.match(validateConfig(bad), /test/);
-  const mode = structuredClone(full); mode.runtimeModes.build = "yolo";
+  assert.equal(validateConfig(mergeChain(full, quick)), null);
+  const mode = structuredClone(full); mode.runtimeModes = { build: "yolo" };
   assert.match(validateConfig(mode), /permission mode/);
-  const limit = structuredClone(full); limit.limits.reviewRounds = 0;
+  const limit = structuredClone(full); limit.limits.reviewRounds = 21;
   assert.match(validateConfig(limit), /reviewRounds/);
+  const name = structuredClone(full); name.models = "Not A Name";
+  assert.match(validateConfig(name), /model profile/);
+  const design = structuredClone(full); design.designIn = "figma";
+  assert.match(validateConfig(design), /designIn/);
+  for (const s of STAGES) assert.equal(typeof full.stages[s], "boolean", s);
 });
 
 test("new settings validate, and older harness files still pass", () => {
-  assert.equal(full.stages.planCheck, true);
-  assert.equal(full.stages.memory, true);
-  assert.equal(full.limits.testQuestions, 2);
-  const old = structuredClone(full); delete old.roles.planReview; delete old.autopilot;
-  old.limits.testQuestions = 2;
+  const old = structuredClone(full); delete old.autopilot; delete old.limits.laterQuestions; delete old.models; delete old.designIn;
   assert.equal(validateConfig(old), null);
   const bad = structuredClone(full); bad.autopilot = "yes";
   assert.match(validateConfig(bad), /autopilot/);
-  const half = structuredClone(full); half.roles.planReview = { instanceId: "codex" };
-  assert.match(validateConfig(half), /planReview/);
+  // A harness may still override one field of a role on top of its profile.
+  const over = structuredClone(full); over.roles = { review: { model: "x" } };
+  assert.equal(validateConfig(over), null);
+  over.roles.nope = {};
+  assert.match(validateConfig(over), /nope/);
+});
+
+test("shipped model profiles are valid after inherits, a broken one is not", () => {
+  for (const n of Object.keys(profiles)) assert.equal(validateProfile(effectiveProfile(n)), null, n);
+  const q = effectiveProfile("quick");
+  assert.equal(q.roles.memory.model, "claude-sonnet-5-5");
+  assert.deepEqual(q.roles.plan, profiles.default.roles.plan); // inherited whole
+  const bad = structuredClone(profiles.default); bad.roles.test.model = "";
+  assert.match(validateProfile(bad), /test/);
+  const missing = structuredClone(profiles.default); delete missing.roles.build;
+  assert.match(validateProfile(missing), /build/);
+  const optional = structuredClone(profiles.default); for (const r of OPTIONAL_ROLES) delete optional.roles[r];
+  assert.equal(validateProfile(optional), null);
+  const mode = structuredClone(profiles.default); mode.runtimeModes.plan = "yolo";
+  assert.match(validateProfile(mode), /permission mode/);
+});
+
+test("a profile saved as its diff from the parent merges back to what was edited", () => {
+  const parent = effectiveProfile("default");
+  const edited = structuredClone(effectiveProfile("v5"));
+  edited.roles.test = { instanceId: "claudeAgent", model: "claude-opus-5-5", options: [{ id: "effort", value: "high" }] };
+  edited.roles.review.options = []; // dropping an option must survive the round trip
+  edited.runtimeModes.test = "auto";
+  const own = diff(parent, edited);
+  assert.ok(!("plan" in own.roles) || own.roles.plan.model === "claude-fable-5-2");
+  assert.ok(!("build" in own.roles), "unchanged roles are not written");
+  assert.deepEqual(own.runtimeModes.test, "auto");
+  assert.deepEqual(mergeChain(parent, own), edited);
+  assert.deepEqual(diff(parent, parent), {});
+});
+
+test("an optional role falls back like the workflow's roleOf/modeOf", () => {
+  const p = { roles: { review: { model: "r" } }, runtimeModes: { review: "full-access" } };
+  assert.deepEqual(roleIn(p, "polish"), { role: { model: "r" }, mode: "full-access", from: "review" });
+  assert.deepEqual(roleIn(p, "review"), { role: { model: "r" }, mode: "full-access", from: "review" });
+  assert.deepEqual(roleIn({ roles: {} }, "build"), { role: null, mode: "auto", from: "build" });
+});
+
+test("the Workflow page's steps match workflow/harness.ts, in order", () => {
+  const src = readFileSync(new URL("../workflow/harness.ts", import.meta.url), "utf8");
+  let at = src.indexOf('step("setup"');
+  assert.ok(at > 0);
+  for (const s of WORKFLOW_STEPS) {
+    const next = src.indexOf(s.match, at);
+    assert.ok(next > at, `"${s.match}" (${s.id}) is missing or out of order in harness.ts`);
+    at = next;
+    if (s.stage) assert.ok(STAGES.includes(s.stage), s.id);
+    if (s.role) assert.ok(ROLES.includes(s.role), s.id);
+    if (s.prompt) assert.ok(PROMPTS.includes(s.prompt), s.id);
+  }
+  // Every stage and every prompt shows up on the page somewhere (common.md is prepended to all).
+  for (const st of STAGES) assert.ok(WORKFLOW_STEPS.some((s) => s.stage === st), st);
+  for (const p of PROMPTS.filter((p) => p !== "common")) assert.ok(WORKFLOW_STEPS.some((s) => s.prompt === p), p);
+});
+
+test("shared constants match the workflow's", () => {
+  const src = readFileSync(new URL("../workflow/harness.ts", import.meta.url), "utf8");
+  const list = (name) => JSON.parse(new RegExp(`const ${name} = (\\[[^\\]]*\\]);`).exec(src)[1]);
+  assert.deepEqual(list("PROMPTS"), PROMPTS);
+  for (const r of list("ROLES")) assert.ok(ROLES.includes(r) && !OPTIONAL_ROLES.includes(r), r);
+  assert.deepEqual(JSON.parse(/const ROLE_FALLBACK = (\{[^}]*\});/.exec(src)[1].replace(/(\w+):/g, '"$1":')), ROLE_FALLBACK);
 });
 
 test("answers", () => {
@@ -87,11 +155,12 @@ test("step names map to the roles the workflow used", () => {
     "plancheck-v1": ["planReview", "review"], "design-v1": ["design"],
     build: ["build"], "fix-review-1": ["build"], "fix-test-2": ["build"], "fix-scope": ["build"],
     simplify: ["build"], coderabbit: ["build"], pr: ["build"],
-    "review-1": ["review"], risk: ["review"], "test-1": ["test"], "test-1-answered-1": ["test"],
-    learn: ["memory", "explore"],
+    "review-1": ["review"], risk: ["risk", "review"], "test-1": ["test"], "test-1-answered-1": ["test"],
+    learn: ["memory", "explore"], "polish-1": ["polish", "review"], "polish-2": ["polish", "review"], "fix-polish": ["build"],
+    verify: ["test"], "verify-setup": ["test"], deploy: ["build"], "build-answered-1": ["build"],
   };
   for (const [name, roles] of Object.entries(cases)) assert.deepEqual(stepRole(name), roles, name);
-  for (const name of ["setup", "approve-v1", "open-pr", "something-new", ""]) assert.equal(stepRole(name), null, name);
+  for (const name of ["setup", "preflight", "approve-v1", "merge", "something-new", ""]) assert.equal(stepRole(name), null, name);
 });
 
 test("effort comes from the role's options", () => {
