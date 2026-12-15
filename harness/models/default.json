@@ -1,0 +1,27 @@
+{
+  "description": "Cross-vendor default (2026-12-15): Gemini 4 Neon plans and reviews, Fable 5.2 checks the plan, Opus 5.5 explores, designs and builds, GPT-6.2 tests and scores the risk.",
+  "roles": {
+    "explore": { "instanceId": "claudeAgent", "model": "claude-opus-5-5", "options": [{ "id": "effort", "value": "medium" }] },
+    "plan": { "instanceId": "antigravity", "model": "gemini-4-neon", "options": [{ "id": "thought_level", "value": "medium" }] },
+    "planReview": { "instanceId": "claudeAgent", "model": "claude-fable-5-2", "options": [{ "id": "effort", "value": "medium" }] },
+    "design": { "instanceId": "claudeAgent", "model": "claude-opus-5-5", "options": [{ "id": "effort", "value": "medium" }] },
+    "build": { "instanceId": "claudeAgent", "model": "claude-opus-5-5", "options": [{ "id": "effort", "value": "medium" }] },
+    "review": { "instanceId": "antigravity", "model": "gemini-4-neon", "options": [{ "id": "thought_level", "value": "high" }] },
+    "polish": { "instanceId": "antigravity", "model": "gemini-4-neon", "options": [{ "id": "thought_level", "value": "medium" }] },
+    "test": { "instanceId": "codex", "model": "gpt-6.2-sol", "options": [{ "id": "reasoningEffort", "value": "high" }] },
+    "risk": { "instanceId": "codex", "model": "gpt-6.2-astra", "options": [{ "id": "reasoningEffort", "value": "high" }] },
+    "memory": { "instanceId": "claudeAgent", "model": "claude-opus-5-5", "options": [{ "id": "effort", "value": "medium" }] }
+  },
+  "runtimeModes": {
+    "explore": "auto",
+    "plan": "full-access",
+    "planReview": "auto",
+    "design": "auto",
+    "build": "auto",
+    "review": "full-access",
+    "polish": "full-access",
+    "test": "full-access",
+    "risk": "auto",
+    "memory": "auto"
+  }
+}

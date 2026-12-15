@@ -1,15 +1,21 @@
 {
-  "description": "Small changes: explore, plan without approval or mockups, build, one cross-vendor review loop, test. Branch stays local.",
+  "description": "Small changes: explore, plan without approval or mockups, build, one cross-vendor review loop, test, project memory. Branch stays local.",
   "inherits": "full",
+  "models": "quick",
   "stages": {
+    "clarify": false,
+    "decisions": false,
+    "planCheck": false,
     "planApproval": false,
     "design": false,
     "simplify": false,
     "coderabbit": false,
+    "polish": false,
+    "verify": false,
+    "memory": true,
     "pr": false,
-    "clarify": false,
-    "planCheck": false,
-    "memory": false
+    "merge": false,
+    "deploy": false
   },
   "limits": {
     "planVersions": 1,

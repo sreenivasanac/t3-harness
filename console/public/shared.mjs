@@ -1,13 +1,16 @@
 // Pure helpers shared by the Console's server and page: no I/O and no Node imports,
 // so the browser loads this same file and `node --test console/test.mjs` covers it.
 
-export const ROLES = ["explore", "plan", "design", "build", "review", "test"];
-// Roles a harness may leave out: the workflow then uses another role's model (planReview: review).
-export const OPTIONAL_ROLES = ["planReview"];
+// Roles live in model profiles (~/.t3/harness/models/<name>.json), apart from the harness settings.
+export const ROLES = ["explore", "plan", "planReview", "design", "build", "review", "polish", "test", "risk", "memory"];
+// A profile may leave these out: the workflow then uses the fallback role's model (same as workflow/harness.ts).
+export const ROLE_FALLBACK = { planReview: "review", polish: "review", risk: "review", memory: "explore" };
+export const OPTIONAL_ROLES = Object.keys(ROLE_FALLBACK);
 export const RUNTIME_MODES = ["auto", "auto-accept-edits", "approval-required", "full-access"];
-export const STAGES = ["clarify", "planCheck", "planApproval", "design", "simplify", "coderabbit", "pr", "memory"];
-export const LIMITS = ["planVersions", "reviewRounds", "testRounds", "testQuestions"];
-export const PROMPTS = ["common", "explore", "clarify", "plan", "plancheck", "design", "build", "review", "fix", "simplify", "test", "coderabbit", "risk", "pr", "learn"];
+export const STAGES = ["clarify", "decisions", "planCheck", "planApproval", "design", "simplify", "coderabbit", "polish", "verify", "memory", "pr", "merge", "deploy"];
+export const LIMITS = ["planVersions", "reviewRounds", "testRounds", "testQuestions", "laterQuestions"];
+export const DESIGN_IN = ["html", "paper"];
+export const PROMPTS = ["common", "explore", "clarify", "plan", "plancheck", "design", "build", "review", "fix", "simplify", "polish", "test", "verify", "coderabbit", "risk", "pr", "deploy", "learn"];
 // T3 caps nothing we know of, but a huge reason is unreadable on a question card; the full text is saved beside the plan.
 export const MAX_REASON = 20000;
 
@@ -38,23 +41,45 @@ export function diff(parent, effective) {
   return out;
 }
 
-// Rejects a config the workflow would fail on, with a message a person can act on.
-export function validateConfig(cfg) {
-  for (const r of [...ROLES, ...OPTIONAL_ROLES]) {
-    const role = cfg.roles?.[r];
+// Rejects a model profile the workflow would fail on. `effective` is the profile after its "inherits" chain.
+export function validateProfile(effective) {
+  for (const r of ROLES) {
+    const role = effective.roles?.[r];
     if (!role && OPTIONAL_ROLES.includes(r)) continue;
     if (!role?.instanceId || !role?.model) return `step "${r}" needs a provider and a model`;
     if (!Array.isArray(role.options ?? [])) return `step "${r}": options must be a list`;
-    const mode = cfg.runtimeModes?.[r];
+    const mode = effective.runtimeModes?.[r];
     if (mode !== undefined && !RUNTIME_MODES.includes(mode)) return `step "${r}": unknown permission mode "${mode}"`;
   }
+  return null;
+}
+
+// Rejects harness settings the workflow would fail on, with a message a person can act on.
+// Roles here are optional overrides on top of the profile (one field of one role is enough).
+export function validateConfig(cfg) {
+  if (cfg.models !== undefined && !validName(cfg.models)) return `model profile "${cfg.models}" is not a valid name`;
+  if (cfg.designIn !== undefined && !DESIGN_IN.includes(cfg.designIn)) return `designIn must be one of ${DESIGN_IN.join(", ")}`;
+  for (const [r, role] of Object.entries(cfg.roles ?? {})) {
+    if (!ROLES.includes(r)) return `unknown step "${r}"`;
+    if (role?.options !== undefined && !Array.isArray(role.options)) return `step "${r}": options must be a list`;
+  }
+  for (const [r, mode] of Object.entries(cfg.runtimeModes ?? {})) if (!RUNTIME_MODES.includes(mode)) return `step "${r}": unknown permission mode "${mode}"`;
   for (const s of Object.keys(cfg.stages ?? {})) if (typeof cfg.stages[s] !== "boolean") return `stage "${s}" must be on or off`;
   if (cfg.autopilot !== undefined && typeof cfg.autopilot !== "boolean") return "autopilot must be on or off";
+  if (cfg.deploy !== undefined && typeof cfg.deploy !== "boolean") return "deploy must be on or off";
   for (const l of LIMITS) {
     const n = cfg.limits?.[l];
-    if (!Number.isInteger(n) || n < 1 || n > 20) return `limit "${l}" must be a whole number from 1 to 20`;
+    if (n === undefined && l === "laterQuestions") continue;
+    if (!Number.isInteger(n) || n < 0 || n > 20) return `limit "${l}" must be a whole number from 0 to 20`;
   }
   return null;
+}
+
+// Per-role merge: an override of one field of a role keeps the role's other fields.
+export function mergeRoles(base = {}, over = {}) {
+  const out = { ...base };
+  for (const [r, v] of Object.entries(over ?? {})) out[r] = { ...(base[r] ?? {}), ...v };
+  return out;
 }
 
 export const validName = (s) => typeof s === "string" && /^[a-z0-9][a-z0-9-]{0,40}$/.test(s);
@@ -112,9 +137,11 @@ export function stepRole(name) {
   if (/^plancheck-v\d/.test(n)) return ["planReview", "review"]; // before plan-v: both start with "plan"
   if (/^plan-v\d/.test(n)) return ["plan"];
   if (/^design-v\d/.test(n)) return ["design"];
-  if (["build", "simplify", "coderabbit", "pr"].includes(n) || n.startsWith("fix-")) return ["build"];
-  if (/^review-\d/.test(n) || n === "risk") return ["review"];
-  if (/^test-\d/.test(n)) return ["test"];
+  if (/^polish-\d/.test(n)) return ["polish", "review"];
+  if (["build", "simplify", "coderabbit", "pr", "deploy"].includes(n) || n.startsWith("fix-") || n.startsWith("build-")) return ["build"];
+  if (/^review-\d/.test(n)) return ["review"];
+  if (n === "risk") return ["risk", "review"];
+  if (/^test-\d/.test(n) || n === "verify" || n === "verify-setup") return ["test"];
   if (n === "learn") return ["memory", "explore"];
   return null;
 }

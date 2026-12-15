@@ -1,101 +1,28 @@
 {
-  "description": "Vorflux-style: explore, clarifying questions, plan checked by a second model, decisions and approval, HTML mockups, build, cross-vendor review loop, simplify, browser test, out-of-scope findings, CodeRabbit, PR with a risk score, project memory.",
-  "roles": {
-    "explore": {
-      "instanceId": "claudeAgent",
-      "model": "claude-opus-5-5",
-      "options": [
-        {
-          "id": "effort",
-          "value": "medium"
-        }
-      ]
-    },
-    "plan": {
-      "instanceId": "claudeAgent",
-      "model": "claude-fable-5-2",
-      "options": [
-        {
-          "id": "effort",
-          "value": "medium"
-        }
-      ]
-    },
-    "design": {
-      "instanceId": "claudeAgent",
-      "model": "claude-opus-5-5",
-      "options": [
-        {
-          "id": "effort",
-          "value": "medium"
-        }
-      ]
-    },
-    "build": {
-      "instanceId": "claudeAgent",
-      "model": "claude-opus-5-5",
-      "options": [
-        {
-          "id": "effort",
-          "value": "medium"
-        }
-      ]
-    },
-    "review": {
-      "instanceId": "codex",
-      "model": "gpt-6.2-astra",
-      "options": [
-        {
-          "id": "reasoningEffort",
-          "value": "high"
-        }
-      ]
-    },
-    "test": {
-      "instanceId": "codex",
-      "model": "gpt-6.2-sol",
-      "options": [
-        {
-          "id": "reasoningEffort",
-          "value": "high"
-        }
-      ]
-    },
-    "planReview": {
-      "instanceId": "codex",
-      "model": "gpt-6.2-astra",
-      "options": [
-        {
-          "id": "reasoningEffort",
-          "value": "high"
-        }
-      ]
-    }
-  },
-  "runtimeModes": {
-    "explore": "auto",
-    "plan": "auto",
-    "design": "auto",
-    "build": "auto",
-    "review": "auto",
-    "test": "full-access",
-    "planReview": "auto"
-  },
+  "description": "Vorflux-style: explore, clarifying questions, plan checked by a second model, decisions and approval, mockups or real-component options, build, cross-vendor review loop, simplify, out-of-scope fixes, CodeRabbit, UI polish, test loop, CodeRabbit Verify, PR with a risk score, merge, deploy, project memory.",
+  "models": "default",
+  "designIn": "html",
   "stages": {
+    "clarify": true,
+    "decisions": true,
+    "planCheck": true,
     "planApproval": true,
     "design": true,
     "simplify": true,
     "coderabbit": true,
+    "polish": true,
+    "verify": true,
+    "memory": true,
     "pr": true,
-    "clarify": true,
-    "planCheck": true,
-    "memory": true
+    "merge": true,
+    "deploy": true
   },
   "limits": {
     "planVersions": 6,
     "reviewRounds": 3,
     "testRounds": 2,
-    "testQuestions": 2
+    "testQuestions": 2,
+    "laterQuestions": 3
   },
   "autopilot": false
 }

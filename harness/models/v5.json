@@ -1,0 +1,11 @@
+{
+  "description": "The models harness v5 used until 2026-12-15: Fable 5.2 plans, GPT-6.2 Astra checks the plan, reviews and scores the risk. Kept for comparisons.",
+  "inherits": "default",
+  "roles": {
+    "plan": { "instanceId": "claudeAgent", "model": "claude-fable-5-2", "options": [{ "id": "effort", "value": "medium" }] },
+    "planReview": { "instanceId": "codex", "model": "gpt-6.2-astra", "options": [{ "id": "reasoningEffort", "value": "high" }] },
+    "review": { "instanceId": "codex", "model": "gpt-6.2-astra", "options": [{ "id": "reasoningEffort", "value": "high" }] },
+    "polish": { "instanceId": "codex", "model": "gpt-6.2-astra", "options": [{ "id": "reasoningEffort", "value": "high" }] }
+  },
+  "runtimeModes": { "plan": "auto", "review": "auto", "polish": "auto" }
+}

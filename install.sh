@@ -2,7 +2,8 @@
 # Installs the harness into T3 Code's folders.
 #   - the workflow file is replaced (the old one is kept beside it as harness.ts.bak-<date> if it differs, or as
 #     harness-v<N>.ts while runs that started on it are unfinished)
-#   - harness presets and prompts are copied where you have none. One that differs from this repo's version is
+#   - the frozen v5 workflow (harness-v5, for benchmarks) and its own prompts and presets are always replaced
+#   - model profiles, harness presets and prompts are copied where you have none. One that differs from this repo's version is
 #     kept and listed; UPDATE=1 replaces those too, keeping each old file beside it as <file>.bak-<date>
 #   - the skill and the `t3-harness-console` command are linked, so `git pull` updates them
 set -eu
@@ -12,7 +13,7 @@ HARNESS_HOME="$T3_HOME/harness"
 BIN_DIR="${BIN_DIR:-$HOME/.local/bin}"
 if [ -d "$HOME/.agents/skills" ]; then SKILLS="$HOME/.agents/skills"; else SKILLS="$HOME/.claude/skills"; fi
 
-mkdir -p "$T3_HOME/workflows" "$HARNESS_HOME/harnesses" "$HARNESS_HOME/prompts" "$BIN_DIR" "$SKILLS"
+mkdir -p "$T3_HOME/workflows" "$HARNESS_HOME/models" "$HARNESS_HOME/harnesses" "$HARNESS_HOME/prompts" "$BIN_DIR" "$SKILLS"
 
 target="$T3_HOME/workflows/harness.ts"
 # T3 Code rejects a workflow file that drops a version with unfinished runs, and keeps running the old file.
@@ -48,9 +49,14 @@ if [ -f "$target" ] && ! cmp -s "$target" "$REPO/workflow/harness.ts"; then
 fi
 cp "$REPO/workflow/harness.ts" "$target"
 echo "workflow   $target"
+# Harness v5, frozen as its own workflow for before/after benchmarks; it reads only its own snapshot.
+mkdir -p "$HARNESS_HOME/v5"
+cp -R "$REPO/harness/v5/." "$HARNESS_HOME/v5/"
+cp "$REPO/workflow/harness-bench-v5.ts" "$T3_HOME/workflows/harness-bench-v5.ts"
+echo "workflow   $T3_HOME/workflows/harness-bench-v5.ts (harness-v5, frozen)"
 
 differs=0
-for kind in harnesses prompts; do
+for kind in models harnesses prompts; do
   for f in "$REPO/harness/$kind"/*.*; do
     dest="$HARNESS_HOME/$kind/$(basename "$f")"
     if [ ! -e "$dest" ]; then cp "$f" "$dest"; echo "added      $dest"

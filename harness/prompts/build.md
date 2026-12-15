@@ -2,10 +2,17 @@
 
 Implement the approved plan `{{plan_path}}`{{design_line}}. You are in your own git worktree on a new branch, based on `{{baseRef}}`.
 
-- Build in the plan's build order. Copy tokens and structure from the approved mockups; do not redesign.
-- Keep the diff small: reuse what exists, add no dependency a few lines can replace, no speculative abstractions.
-- Add the small runnable checks the plan's test strategy names, and run them, with the lint and type checks the project has.
-- Start the app once and check that the main flow works.
-- Commit your work on this branch in small, clear commits. Do not push, open a PR, deploy or change anything outside this worktree.
+{{build_notes}}
 
-Return the branch name (`git branch --show-current`), the worktree path, a summary of at most 200 words, the checks you ran with their result, and what you did not verify.
+- First copy the untracked local config the app needs (`.env*` and similar files git ignores) from the main checkout `{{project}}` into this worktree.
+- Build in the plan's order, riskiest unknown first. Copy tokens and structure from the approved mockups or options; the design is decided.
+- Core logic named in the plan's test strategy is built test-first (the `tdd` skill). Make each new check fail once by breaking the code it covers, then restore it. A check whose expected value comes from the code under test, or from a mock, proves nothing.
+- Keep the diff small: reuse what exists, add no dependency a few lines can replace, no speculative abstractions.
+- If the project memory lists suggested checks (under "Suggested checks" in `knowledge.md`) that are not built yet, build them in this branch and list them in your summary as out-of-scope fixes.
+- Run the checks, with the lint and type checks the project has. Start the app once and see the main flow work.
+- When behaviour that the README or docs describe changes, update them.
+- Commit on this branch in small, clear commits. Pushing, pull requests and deploys are later steps; everything outside this worktree stays as it is.
+
+If only the owner can unblock you (a product choice the plan left open, an account), return `question` with a `why` line and 2 to 4 options, one recommended, and stop there; otherwise return `question` as null.
+
+Return the branch name (`git branch --show-current`), the worktree path, a summary of at most 200 words, the checks you ran with their result, what you did not verify, and `question`.

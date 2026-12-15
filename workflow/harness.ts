@@ -1,44 +1,62 @@
-// Multi-model coding harness, modelled on the Vorflux flow:
-//   explore -> clarifying questions -> plan (checked by a second model; decision cards, approval, revisions)
-//   -> HTML mockups -> build (worktree)
-//   -> cross-vendor review/fix loop -> simplify -> browser test/fix loop -> out-of-scope findings -> CodeRabbit
-//   -> PR description with a risk score -> PR (asks first) -> project memory
+// Multi-model coding harness (v6), modelled on the Vorflux flow:
+//   preflight -> explore -> clarifying questions -> plan -> decisions -> plan check -> mockups or options -> approval
+//   -> build (worktree) -> cross-vendor review/fix loop -> simplify -> out-of-scope fixes -> CodeRabbit -> UI polish
+//   -> test/fix loop -> CodeRabbit Verify -> PR description with a risk score -> project memory -> PR -> merge -> deploy
+// Every code-changing step comes before the test loop, so the commit that was tested is the one that ships.
 //
 // Everything you are likely to change lives outside this file, so editing it needs no version bump:
-//   ~/.t3/harness/harnesses/<name>.json        model per step, runtime modes, stages on/off, loop limits
-//   ~/.t3/harness/prompts/<step>.md            prompt per step ({{placeholders}}; common.md is prepended)
-//   <project>/.t3/harness.json                 per project: { "harness": "quick", ...overrides }
-//   <project>/.t3/harness/prompts/<step>.md    per-project prompt override
+//   ~/.t3/harness/models/<name>.json          model profile: model, effort and permission mode per step
+//   ~/.t3/harness/harnesses/<name>.json       which profile, stages on/off, loop limits
+//   ~/.t3/harness/prompts/<step>.md           prompt per step ({{placeholders}}; common.md is prepended)
+//   <project>/.t3/harness.json                per project: { "harness": "quick", "models": "v5", "deploy": false, ...overrides }
+//   <project>/.t3/harness/prompts/<step>.md   per-project prompt override
+//   ~/.agents/projects/<project folder name>/ project memory (knowledge.md, testing.md, preferences.md, settings.json)
 //
 // Start a run:
 //   t3 workflow start harness --input '{"project":"/abs/path","task":"..."}' --key <unique-key>
-//   optional input: "harness": "quick", "baseRef": "main", "thread": "<id of a thread to explore in>",
-//                   "autopilot": true (answer every question but the PR one with the recommended option)
-import { readFileSync, writeFileSync, existsSync, mkdirSync, appendFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+//   optional input: "harness": "quick", "models": "<profile>", "baseRef": "main", "thread": "<thread id to explore in>",
+//                   "autopilot": true (take the recommended option for every question), "deploy": false
+// Away mode for runs already going: `t3 workflow store set harness/away true` (back: `store set harness/away false`).
+// Every later question then takes its recommended option, and the run's summary lists them under decidedForYou.
+import { readFileSync, writeFileSync, existsSync, mkdirSync, appendFileSync, readdirSync, copyFileSync, openSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
 import { homedir } from "node:os";
-import { join, resolve, dirname } from "node:path";
+import { join, resolve, dirname, basename } from "node:path";
 
-const { workflow, step, agent, ask, stop, title, tags, subject } = T3;
+const { workflow, step, agent, ask, stop, title, tags, subject, store, pullRequests } = T3;
 
 // Same home as install.sh and the Console: T3CODE_HOME when set, else ~/.t3.
-const HARNESS_HOME = join(globalThis.process?.env?.T3CODE_HOME ?? join(homedir(), ".t3"), "harness");
+const T3_HOME = globalThis.process?.env?.T3CODE_HOME ?? join(homedir(), ".t3");
+const HARNESS_HOME = join(T3_HOME, "harness");
+// Project memory lives with the owner's agent instructions, not in the project, so every agent finds it.
+const AGENTS_HOME = join(homedir(), ".agents");
+const SHARED_MEMORY = join(AGENTS_HOME, "memory");
+// Per-project answers the harness must not ask twice (Verify set up or not, where it deploys).
+const SETTINGS_FILE = "settings.json";
 // Shown as a link on every question card. The Harness Console (`t3-harness-console`) answers the same
 // questions with checkboxes, side-by-side mockups and inline plan review.
 const CONSOLE_URL = `http://127.0.0.1:${globalThis.process?.env?.HARNESS_CONSOLE_PORT ?? 4317}/#inbox`;
 const CONSOLE_LINK = [{ label: "Open in Harness Console", url: CONSOLE_URL }];
-const PROMPTS = ["common", "explore", "clarify", "plan", "plancheck", "design", "build", "review", "fix", "simplify", "test", "coderabbit", "risk", "pr", "learn"];
-// Most out-of-scope findings put to the owner in one run, and the most questions a tester may ask.
+const PROMPTS = ["common", "explore", "clarify", "plan", "plancheck", "design", "build", "review", "fix", "simplify", "polish", "test", "verify", "coderabbit", "risk", "pr", "deploy", "learn"];
+// Roles every profile must have, and the role whose model a missing optional one borrows.
+const ROLES = ["explore", "plan", "design", "build", "review", "test"];
+const ROLE_FALLBACK = { planReview: "review", polish: "review", risk: "review", memory: "explore" };
+const DEFAULT_PROFILE = "default";
+// Most out-of-scope findings handled in one run, and the default caps on questions after planning.
 const MAX_SCOPE_ITEMS = 6;
 const DEFAULT_TEST_QUESTIONS = 2;
-const ROLES = ["explore", "plan", "design", "build", "review", "test"];
+const DEFAULT_LATER_QUESTIONS = 3;
+const SUBDOMAIN_ROOT = "pragnyalabs.com";
+const AWAY = store.entry("harness/away", Schema.Boolean);
 // Written into each run folder by setup, so the Console can show a step's model and mode after its thread is gone.
 const RUN_CONFIG_FILE = "config.json";
+// T3's own records: token usage per provider turn, and its price table (read-only).
+const T3_STATE_DB = join(T3_HOME, "userdata", "statev2.sqlite");
+const T3_RATES = join(T3_HOME, "userdata", "usage-model-rates.json");
 
 const readJson = (p) => (existsSync(p) ? JSON.parse(readFileSync(p, "utf8")) : {});
 
-// Two-level merge: a key in `b` replaces the same key in `a`, except plain objects, which merge one level
-// (so { "roles": { "review": {...} } } replaces only the review role).
+// Two-level merge: a key in `b` replaces the same key in `a`, except plain objects, which merge one level.
 function merge(a, b) {
   const out = { ...a };
   for (const [k, v] of Object.entries(b ?? {})) {
@@ -47,50 +65,103 @@ function merge(a, b) {
   }
   return out;
 }
+// Per-role merge: a project that overrides one field of a role keeps the role's other fields.
+function mergeRoles(base = {}, over = {}) {
+  const out = { ...base };
+  for (const [r, v] of Object.entries(over ?? {})) out[r] = { ...(base[r] ?? {}), ...v };
+  return out;
+}
 
-function loadHarness(name, seen = []) {
-  if (seen.includes(name)) throw new Error(`harness "inherits" loop: ${[...seen, name].join(" > ")}`);
-  const file = join(HARNESS_HOME, "harnesses", `${name}.json`);
-  if (!existsSync(file)) throw new Error(`no harness config at ${file}`);
+// Loads a named JSON file from a folder, following its "inherits" chain (roles merge per role).
+function loadChain(kind, name, seen = []) {
+  if (seen.includes(name)) throw new Error(`${kind} "inherits" loop: ${[...seen, name].join(" > ")}`);
+  const file = join(HARNESS_HOME, kind, `${name}.json`);
+  if (!existsSync(file)) throw new Error(`no ${kind} file at ${file}`);
   const own = readJson(file);
-  return own.inherits ? merge(loadHarness(own.inherits, [...seen, name]), own) : own;
+  if (!own.inherits) return own;
+  const parent = loadChain(kind, own.inherits, [...seen, name]);
+  const out = merge(parent, own);
+  out.roles = mergeRoles(parent.roles, own.roles);
+  return out;
 }
 
 const git = (cwd, args) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
+// The owner's login shell, so tools installed under ~/.local/bin or Homebrew are found from T3's server.
+const sh = (cmd, cwd) => execFileSync("/bin/zsh", ["-lc", cmd], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 60000 }).trim();
+const ok = (cmd, cwd) => { try { sh(cmd, cwd); return true; } catch { return false; } };
 
-// Reads config and prompts once per run; the result is journaled, so replays use the same values.
+// Reads config, profile and prompts once per run; the result is journaled, so replays use the same values.
 function setupRun(payload, runId) {
   const project = resolve(payload.project.replace(/^~(?=\/|$)/, homedir()));
   if (!existsSync(project)) throw new Error(`project folder not found: ${project}`);
   const local = readJson(join(project, ".t3", "harness.json"));
   const harness = payload.harness ?? local.harness ?? "full";
   const { harness: _ignored, ...overrides } = local;
-  const config = merge(loadHarness(harness), overrides);
-  for (const r of ROLES) if (!config.roles?.[r]?.model) throw new Error(`harness "${harness}" has no model for role "${r}"`);
+  const config = merge(loadChain("harnesses", harness), overrides);
+  const models = payload.models ?? local.models ?? config.models ?? DEFAULT_PROFILE;
+  const profile = loadChain("models", models);
+  config.models = models;
+  // The profile gives every role; harness or project files may still override single fields of a role.
+  config.roles = mergeRoles(profile.roles, config.roles);
+  config.runtimeModes = { ...(profile.runtimeModes ?? {}), ...(config.runtimeModes ?? {}) };
+  if (payload.deploy === false) config.deploy = false;
+  for (const r of ROLES) if (!config.roles?.[r]?.model) throw new Error(`model profile "${models}" has no model for step "${r}"`);
 
   const baseRef = payload.baseRef ?? git(project, ["rev-parse", "--abbrev-ref", "HEAD"]);
   const artifacts = join(project, ".t3", "harness", "runs", runId);
   mkdirSync(artifacts, { recursive: true });
   // Model names and modes only: no prompts, no secrets.
-  const record = { harness, exploreThread: payload.thread ?? null, roles: config.roles, runtimeModes: config.runtimeModes ?? {} };
+  const record = { harness, models, exploreThread: payload.thread ?? null, roles: config.roles, runtimeModes: config.runtimeModes };
   writeFileSync(join(artifacts, RUN_CONFIG_FILE), JSON.stringify(record, null, 2) + "\n");
-  const memory = join(project, ".t3", "harness", "memory");
+
+  // Project memory in ~/.agents/projects/<name>/. A memory folder an older harness kept inside the project is
+  // copied over once (never moved: the old files stay where they were).
+  const name = basename(project);
+  const memory = join(AGENTS_HOME, "projects", name);
   mkdirSync(memory, { recursive: true });
-  // Keep run files, memory and saved follow-ups out of git with the local exclude file (never touches tracked files).
+  mkdirSync(SHARED_MEMORY, { recursive: true });
+  const oldMemory = join(project, ".t3", "harness", "memory");
+  if (existsSync(oldMemory)) {
+    for (const f of readdirSync(oldMemory)) if (f.endsWith(".md") && !existsSync(join(memory, f))) copyFileSync(join(oldMemory, f), join(memory, f));
+  }
+  // Keep run files and saved follow-ups out of git with the local exclude file (never touches tracked files).
   const exclude = resolve(project, git(project, ["rev-parse", "--git-path", "info/exclude"]));
   mkdirSync(dirname(exclude), { recursive: true });
   const excluded = existsSync(exclude) ? readFileSync(exclude, "utf8") : "";
-  for (const entry of [".t3/harness/runs/", ".t3/harness/memory/", ".t3/harness/follow-ups.json"]) {
+  for (const entry of [".t3/harness/runs/", ".t3/harness/follow-ups.json"]) {
     if (!excluded.includes(entry)) appendFileSync(exclude, `\n${entry}\n`);
   }
 
   const prompts = {};
-  for (const name of PROMPTS) {
-    const file = [join(project, ".t3", "harness", "prompts", `${name}.md`), join(HARNESS_HOME, "prompts", `${name}.md`)].find(existsSync);
-    if (!file) throw new Error(`missing prompt ${name}.md`);
-    prompts[name] = readFileSync(file, "utf8");
+  for (const p of PROMPTS) {
+    const file = [join(project, ".t3", "harness", "prompts", `${p}.md`), join(HARNESS_HOME, "prompts", `${p}.md`)].find(existsSync);
+    if (!file) throw new Error(`missing prompt ${p}.md`);
+    prompts[p] = readFileSync(file, "utf8");
   }
-  return { project, artifacts, memory, date: new Date().toISOString().slice(0, 10), baseRef, harness, config: JSON.stringify(config), prompts };
+  return {
+    project, name, artifacts, memory, sharedMemory: SHARED_MEMORY, date: new Date().toISOString().slice(0, 10), baseRef, harness,
+    config: JSON.stringify(config), settings: JSON.stringify(readJson(join(memory, SETTINGS_FILE))), prompts,
+  };
+}
+
+// Checks, in the first minute, what would otherwise fail hours later. `stopNow` problems end the run;
+// `missing` ones turn the steps that need them off, after asking.
+function preflight(project, cfg) {
+  const stopNow = [];
+  const missing = [];
+  if (!ok("git rev-parse --verify HEAD", project)) stopNow.push("the repository has no commit yet: commit once, then start the run again");
+  if (!ok("git symbolic-ref -q HEAD", project) && !cfg.baseRef) stopNow.push("the checkout is on a detached HEAD: check out a branch, or pass baseRef");
+  if (cfg.stages.coderabbit && !ok("coderabbit auth status")) missing.push({ what: "CodeRabbit is not signed in (`coderabbit auth login`)", stages: ["coderabbit", "verify"] });
+  if (cfg.stages.pr && !ok("gh auth status")) missing.push({ what: "the GitHub CLI is not signed in (`gh auth login`)", stages: ["pr", "merge", "deploy"] });
+  if (cfg.stages.pr && !sh("git remote", project)) missing.push({ what: "the repository has no git remote", stages: ["pr", "merge", "deploy"] });
+  return { stopNow, missing };
+}
+
+// Fails unless the build left a branch with commits the base does not have.
+function checkBranch(project, branch, baseRef) {
+  try { git(project, ["rev-parse", "--verify", `refs/heads/${branch}`]); } catch { return `the build returned branch "${branch}", which does not exist`; }
+  const ahead = Number(git(project, ["rev-list", "--count", `${baseRef}..${branch}`]));
+  return ahead > 0 ? null : `branch "${branch}" has no commits that ${baseRef} does not have`;
 }
 
 // Appends the findings the owner saved for later to the project's follow-ups file, which the Console lists.
@@ -100,6 +171,93 @@ function saveFollowUps(project, runId, date, items) {
   const next = [...all, ...items.map((it, i) => ({ id: `${runId.slice(0, 8)}-${i + 1}`, runId, date, ...it }))];
   writeFileSync(file, JSON.stringify(next, null, 2) + "\n");
   return { saved: items.length, file };
+}
+
+// Remembers findings the owner chose to ignore, so later runs do not raise them again.
+function rememberIgnored(memory, date, items) {
+  const lines = items.map((it) => `- ${it.summary}${it.file ? ` (${it.file})` : ""} [ignored ${date}]`).join("\n");
+  appendFileSync(join(memory, "ignored.md"), `${existsSync(join(memory, "ignored.md")) ? "" : "# Findings the owner chose to ignore\n\n"}${lines}\n`);
+  return { saved: items.length, file: join(memory, "ignored.md") };
+}
+
+function saveSetting(memory, key, value) {
+  const file = join(memory, SETTINGS_FILE);
+  const all = readJson(file);
+  all[key] = value;
+  writeFileSync(file, JSON.stringify(all, null, 2) + "\n");
+  return { saved: 1, file };
+}
+
+// Opens the plan (and mockups) in Plannotator for inline comments, without waiting: its verdict is written to
+// `out`, and the approval step reads it. Returns false when Plannotator is not installed.
+function openPlannotator(files, out, label) {
+  let bin = "";
+  try { bin = sh("command -v plannotator"); } catch { return false; }
+  const fd = openSync(out, "w");
+  const child = spawn(bin, ["annotate", ...files, "--gate", "--json", "--title", label], { detached: true, stdio: ["ignore", fd, "ignore"] });
+  child.unref();
+  return true;
+}
+// Plannotator's verdict (the last JSON line with a `decision`), or null while the review is still open.
+function readPlannotator(out) {
+  if (!existsSync(out)) return null;
+  for (const line of readFileSync(out, "utf8").trim().split("\n").reverse()) {
+    try { const v = JSON.parse(line); if (v && typeof v.decision === "string") return { decision: v.decision, feedback: String(v.feedback ?? "") }; } catch {}
+  }
+  return null;
+}
+
+// Removes the worktrees this run's review, test and other read-only agents used, with their t3/ branches.
+// The build worktree goes too once its branch is merged.
+function cleanup(project, paths) {
+  const removed = [];
+  const list = sh("git worktree list --porcelain", project).split("\n\n");
+  for (const path of paths) {
+    const entry = list.find((e) => e.startsWith(`worktree ${path}\n`) || e === `worktree ${path}`);
+    if (!entry) continue;
+    const branch = /branch refs\/heads\/(\S+)/.exec(entry)?.[1];
+    try { git(project, ["worktree", "remove", "--force", path]); removed.push(path); } catch { continue; }
+    if (branch && branch.startsWith("t3/")) { try { git(project, ["branch", "-D", branch]); } catch {} }
+  }
+  return removed;
+}
+
+// Token use and its list-price cost for each thread the run used, from T3's own records. Subscription plans
+// do not bill by token, so the cost is what the same tokens would cost on the provider's API.
+function usageReport(threads, artifacts) {
+  const rates = existsSync(T3_RATES) ? readJson(T3_RATES).document ?? {} : {};
+  const priceOf = (model) => rates[model] ?? rates[`gemini/${model}`] ?? Object.entries(rates).find(([k]) => k.endsWith(`/${model}`))?.[1] ?? null;
+  const rows = [];
+  let total = 0;
+  for (const [threadId, steps] of threads) {
+    let raw = "";
+    try {
+      const safe = threadId.replace(/'/g, "''");
+      raw = execFileSync("sqlite3", ["-readonly", "-json", T3_STATE_DB, `select payload_json from orchestration_v2_projection_provider_turns where thread_id = '${safe}'`], { encoding: "utf8" });
+    } catch { rows.push({ steps, note: "not reported" }); continue; }
+    const turns = raw.trim() ? JSON.parse(raw).map((r) => JSON.parse(r.payload_json)) : [];
+    const u = { input: 0, cached: 0, created: 0, output: 0, cost: 0, priced: true, models: new Set() };
+    for (const t of turns) {
+      const x = t.turnTokenUsage;
+      if (!x) continue;
+      const model = x.models?.[0] ?? t.model ?? "";
+      u.models.add(model);
+      u.input += x.inputTokens ?? 0; u.cached += x.cachedInputTokens ?? 0; u.created += x.cacheCreationTokens ?? 0; u.output += x.outputTokens ?? 0;
+      const p = priceOf(model);
+      if (!p) { u.priced = false; continue; }
+      const fresh = Math.max(0, (x.inputTokens ?? 0) - (x.cachedInputTokens ?? 0) - (x.cacheCreationTokens ?? 0));
+      u.cost += fresh * (p.input_cost_per_token ?? 0) + (x.cachedInputTokens ?? 0) * (p.cache_read_input_token_cost ?? p.input_cost_per_token ?? 0)
+        + (x.cacheCreationTokens ?? 0) * (p.cache_creation_input_token_cost ?? p.input_cost_per_token ?? 0) + (x.outputTokens ?? 0) * (p.output_cost_per_token ?? 0);
+    }
+    total += u.cost;
+    rows.push({ steps, models: [...u.models].join(", "), input: u.input, cached: u.cached, output: u.output, cost: turns.length ? (u.priced ? u.cost : null) : null, note: turns.length ? "" : "not reported" });
+  }
+  const fmt = (n) => (n == null ? "not reported" : `$${n.toFixed(2)}`);
+  const table = ["| Steps | Model | Input tokens (cached) | Output tokens | API-price cost |", "|---|---|---|---|---|",
+    ...rows.map((r) => `| ${r.steps.join(", ")} | ${r.models ?? ""} | ${r.input ?? "—"} (${r.cached ?? "—"}) | ${r.output ?? "—"} | ${r.note || fmt(r.cost)} |`),
+    `| **Total** | | | | **${fmt(total)}** |`].join("\n");
+  writeFileSync(join(artifacts, "cost.md"), `# Cost of this run\n\nFrom T3's token records, priced at each provider's API list price (a subscription bills differently).\n\n${table}\n`);
+  return { total: Math.round(total * 100) / 100, table };
 }
 
 // Two reports of one problem, usually one from the reviewer and one from the tester: the same file
@@ -120,13 +278,20 @@ const render = (tpl, vars) => tpl.replace(/\{\{(\w+)\}\}/g, (_, k) => (vars[k] =
 
 const Setup = Schema.Struct({
   project: Schema.String,
+  name: Schema.String,
   artifacts: Schema.String,
   memory: Schema.String,
+  sharedMemory: Schema.String,
   date: Schema.String,
   baseRef: Schema.String,
   harness: Schema.String,
   config: Schema.String,
+  settings: Schema.String,
   prompts: Schema.Record(Schema.String, Schema.String),
+});
+const Preflight = Schema.Struct({
+  stopNow: Schema.Array(Schema.String),
+  missing: Schema.Array(Schema.Struct({ what: Schema.String, stages: Schema.Array(Schema.String) })),
 });
 const Option_ = Schema.Struct({ label: Schema.String, description: Schema.String, recommended: Schema.Boolean });
 const Decision = Schema.Struct({ question: Schema.String, why: Schema.String, options: Schema.Array(Option_) });
@@ -137,16 +302,30 @@ const Question = Schema.Struct({
   multiSelect: Schema.Boolean,
   options: Schema.Array(Option_),
 });
+// A question a step after planning may put to the owner when it hits a real unknown.
+const LaterQuestion = Schema.Struct({ question: Schema.String, why: Schema.String, options: Schema.Array(Option_) });
 const ClarifyOut = Schema.Struct({ questions: Schema.Array(Question), assumptions: Schema.Array(Schema.String) });
 const VariantOption = Schema.Struct({ key: Schema.String, title: Schema.String, description: Schema.String, recommended: Schema.Boolean, link: Schema.String });
 const VariantChoice = Schema.Struct({ key: Schema.String, title: Schema.String, question: Schema.String, options: Schema.Array(VariantOption) });
-const PlanOut = Schema.Struct({ planPath: Schema.String, summary: Schema.String, hasUi: Schema.Boolean, decisions: Schema.Array(Decision) });
+const Platform = Schema.Literals(["web", "ios", "android", "expo", "macos", "cli", "library", "other"]);
+const PlanOut = Schema.Struct({
+  planPath: Schema.String,
+  summary: Schema.String,
+  hasUi: Schema.Boolean,
+  // True when the screens the task changes already exist in the app (options are then built as real components).
+  uiExists: Schema.optional(Schema.Boolean),
+  platform: Schema.optional(Platform),
+  decisions: Schema.Array(Decision),
+});
 const DesignOut = Schema.Struct({
   indexPath: Schema.String,
   designPlanPath: Schema.String,
   screenshots: Schema.Array(Schema.String),
   summary: Schema.String,
   choices: Schema.Array(VariantChoice),
+  // Existing UI: the throwaway branch that holds the options as real components, and its worktree.
+  branch: Schema.optional(Schema.NullOr(Schema.String)),
+  worktree: Schema.optional(Schema.NullOr(Schema.String)),
 });
 const BuildOut = Schema.Struct({
   branch: Schema.String,
@@ -154,19 +333,30 @@ const BuildOut = Schema.Struct({
   summary: Schema.String,
   checks: Schema.Array(Schema.String),
   notVerified: Schema.Array(Schema.String),
+  question: Schema.optional(Schema.NullOr(LaterQuestion)),
 });
 const Finding = Schema.Struct({
   severity: Schema.Literals(["blocking", "major", "minor"]),
   file: Schema.String,
   line: Schema.optional(Schema.NullOr(Schema.Number)),
   summary: Schema.String,
+  // The command or steps that show the problem, or "unproven (read only)".
+  repro: Schema.optional(Schema.NullOr(Schema.String)),
 });
-// A problem outside the task, reported apart from the findings so the owner decides about it separately.
-const Scope = Schema.Struct({ summary: Schema.String, file: Schema.optional(Schema.NullOr(Schema.String)), why: Schema.String });
+// A problem outside the task. `clearFix`: the right fix is clear on its merits (made without asking);
+// otherwise `options` lay out the trade-off for the owner.
+const Scope = Schema.Struct({
+  summary: Schema.String,
+  file: Schema.optional(Schema.NullOr(Schema.String)),
+  why: Schema.String,
+  clearFix: Schema.optional(Schema.Boolean),
+  options: Schema.optional(Schema.Array(Option_)),
+});
 const ReviewOut = Schema.Struct({
   verdict: Schema.Literals(["clean", "changes"]),
   findings: Schema.Array(Finding),
   outOfScope: Schema.optional(Schema.Array(Scope)),
+  worktree: Schema.optional(Schema.NullOr(Schema.String)),
 });
 const PlanCheckOut = Schema.Struct({
   verdict: Schema.Literals(["ok", "revise"]),
@@ -174,14 +364,25 @@ const PlanCheckOut = Schema.Struct({
     Schema.Struct({ severity: Schema.Literals(["blocking", "major", "minor"]), section: Schema.String, problem: Schema.String, suggestion: Schema.String }),
   ),
 });
-const TestQuestion = Schema.Struct({ question: Schema.String, why: Schema.String, options: Schema.Array(Option_) });
 const TestOut = Schema.Struct({
   status: Schema.Literals(["PASSED", "PARTIAL", "FAILED", "BLOCKED"]),
   reportPath: Schema.String,
   failures: Schema.Array(Schema.String),
   notTested: Schema.Array(Schema.String),
-  question: Schema.optional(Schema.NullOr(TestQuestion)),
+  question: Schema.optional(Schema.NullOr(LaterQuestion)),
   outOfScope: Schema.optional(Schema.Array(Scope)),
+  worktree: Schema.optional(Schema.NullOr(Schema.String)),
+});
+const PolishOut = Schema.Struct({
+  reportPath: Schema.String,
+  findings: Schema.Array(Schema.Struct({ screen: Schema.String, problem: Schema.String, fix: Schema.String, clear: Schema.Boolean })),
+  worktree: Schema.optional(Schema.NullOr(Schema.String)),
+});
+const VerifyOut = Schema.Struct({
+  status: Schema.Literals(["passed", "bugs", "not-onboarded", "failed"]),
+  summary: Schema.String,
+  bugs: Schema.Array(Schema.String),
+  worktree: Schema.optional(Schema.NullOr(Schema.String)),
 });
 const Risk = Schema.Struct({
   score: Schema.Number,
@@ -190,60 +391,97 @@ const Risk = Schema.Struct({
   summary: Schema.String,
   concerns: Schema.Array(Schema.String),
 });
-const RiskOut = Schema.Struct({ descriptionPath: Schema.String, risk: Risk });
+const RiskOut = Schema.Struct({ descriptionPath: Schema.String, risk: Risk, worktree: Schema.optional(Schema.NullOr(Schema.String)) });
 const SaveOut = Schema.Struct({ saved: Schema.Number, file: Schema.String });
 const Summary = Schema.Struct({ summary: Schema.String });
-const PrOut = Schema.Struct({ url: Schema.String });
+const CodeRabbitOut = Schema.Struct({ summary: Schema.String, blockers: Schema.Number });
+const LearnOut = Schema.Struct({ summary: Schema.String, suggestedChecks: Schema.Array(Schema.String) });
+const PrOut = Schema.Struct({ url: Schema.String, trackedSecrets: Schema.Array(Schema.String) });
+const DeployOut = Schema.Struct({ status: Schema.Literals(["live", "failed"]), url: Schema.String, summary: Schema.String });
+const Usage = Schema.Struct({ total: Schema.Number, table: Schema.String });
 
 workflow(
   "harness",
   {
-    version: 5,
+    version: 6,
     payload: Schema.Struct({
       project: Schema.String,
       task: Schema.String,
       harness: Schema.optional(Schema.String),
+      // A model profile from ~/.t3/harness/models, for this run only.
+      models: Schema.optional(Schema.String),
       baseRef: Schema.optional(Schema.String),
       // An existing thread to explore in (its id), so the run starts from a chat you already had.
       thread: Schema.optional(Schema.String),
-      // Answer every question except the pull-request one with the recommended option, and approve the plan unasked.
+      // Take the recommended option for every question and approve the plan unasked.
       autopilot: Schema.optional(Schema.Boolean),
+      // false: stop after merge, never deploy.
+      deploy: Schema.optional(Schema.Boolean),
     }),
     asks: {
+      setup: "Setup check",
       clarify: "Clarifying question",
       decision: "Plan decision",
       variant: "Mockup option",
       approval: "Approve plan and mockups",
+      later: "Question during the build",
       test: "Tester's question",
       scope: "Out-of-scope finding",
-      pr: "Open pull request",
+      verify: "CodeRabbit Verify setup",
+      merge: "Merge",
+      deploy: "First deploy",
     },
   },
   Effect.fn(function* (payload, run) {
     yield* title(`Harness: ${payload.task.slice(0, 150)}`);
     const setup = yield* step("setup", { returns: Setup }, Effect.sync(() => setupRun(payload, run.id)));
     const cfg = JSON.parse(setup.config);
+    const settings = JSON.parse(setup.settings);
+    const stages = { ...cfg.stages };
     // Autopilot: for runs while the owner is away. Set on the run, or as "autopilot": true in the harness file.
     const autopilot = payload.autopilot ?? cfg.autopilot ?? false;
-    const autoAnswered = [];
-    yield* tags([`harness:${setup.harness}`, ...(autopilot ? ["autopilot"] : [])]);
+    const decidedForYou = []; // questions the harness answered with the recommended option
+    const notRun = []; // steps that failed or timed out and were skipped instead of pausing the run
+    const threads = new Map(); // threadId -> step names, for the cost report
+    const worktrees = []; // read-only worktrees to remove at the end
+    yield* tags([`harness:${setup.harness}`, `models:${cfg.models}`, ...(autopilot ? ["autopilot"] : [])]);
 
     const project = setup.project;
-    const base = { task: payload.task, project, artifacts: setup.artifacts, memory: setup.memory, date: setup.date, baseRef: setup.baseRef };
+    const base = {
+      task: payload.task, project, artifacts: setup.artifacts, memory: setup.memory, shared_memory: setup.sharedMemory,
+      date: setup.date, baseRef: setup.baseRef, name: setup.name, subdomain_root: SUBDOMAIN_ROOT,
+    };
     const brief = (name, vars = {}) => render(`${setup.prompts.common}\n\n${setup.prompts[name]}`, { ...base, ...vars });
-    // A role an older harness file does not have (planReview, memory) uses the fallback role's model.
-    const newThread = (r, fallback = r) => ({ project, model: cfg.roles[r] ?? cfg.roles[fallback], runtimeMode: cfg.runtimeModes?.[r] ?? "auto" });
+    const roleOf = (r) => cfg.roles[r] ?? cfg.roles[ROLE_FALLBACK[r]];
+    const modeOf = (r) => cfg.runtimeModes?.[r] ?? (ROLE_FALLBACK[r] ? cfg.runtimeModes?.[ROLE_FALLBACK[r]] : undefined) ?? "auto";
+    const newThread = (r) => ({ project, model: roleOf(r), runtimeMode: modeOf(r) });
+    const note = (name, res) => {
+      const id = res?.thread?.threadId;
+      if (id) threads.set(id, [...(threads.get(id) ?? []), name]);
+      if (res?.value?.worktree) worktrees.push(res.value.worktree);
+      return res;
+    };
+    // agent() that records its thread; a failure pauses the run (the step is needed).
+    const must = (name, opts) => Effect.map(agent(name, opts), (r) => note(name, r));
+    // agent.try(): a failure or timeout is recorded as "not run" and the run carries on.
+    const maybe = (name, opts) =>
+      Effect.map(agent.try(name, opts), (r) => {
+        note(name, r);
+        if (r.outcome === "failed") { notRun.push(`${name}: ${r.reason}`); return null; }
+        return r;
+      });
 
+    // Away mode can be switched on while a run is going, so it is read (journaled) before each question.
+    const away = (name) => step(`away-${name}`, { returns: Schema.Boolean }, Effect.map(AWAY.get, (v) => Option.isSome(v) && v.value === true));
     // One question card. Multi-select questions get a "Several" choice whose text names the options that apply
     // (the Harness Console sends real multi-select answers in that same shape). Returns "question\n  Owner: answer".
     const askOne = (name, kind, q) =>
       Effect.gen(function* () {
-        if (autopilot) {
-          // Never wait for a person on autopilot, even when a question came with no options.
+        if (autopilot || (yield* away(name))) {
           const pick = q.options.find((o) => o.recommended) ?? q.options[0];
           const said = pick ? pick.label : "no options were given: use your best judgement and say what you assumed";
-          autoAnswered.push(`${q.question} -> ${said}`);
-          return `- ${q.question}\n  Owner: ${said} (auto-answered by autopilot)`;
+          decidedForYou.push(`${q.question} -> ${said}`);
+          return `- ${q.question}\n  Owner: ${said} (decided by the harness: the owner was away)`;
         }
         const choices = q.options.map((o) => ({ value: o.label, description: `${o.recommended ? "Recommended. " : ""}${o.description}` }));
         if (q.multiSelect) choices.push({ value: "Several", description: "More than one applies: name them", requireReason: true });
@@ -260,16 +498,47 @@ workflow(
           : `${answer.value.choice}${answer.value.reason ? ` (${answer.value.reason})` : ""}`;
         return `- ${q.question}\n  Owner: ${said}`;
       });
+    // A choice question: { choice, text } with the owner's pick (and any note), the recommended option when the
+    // owner is away, or null on no answer. `autoPick: false` returns null instead of deciding while away.
+    const choose = (name, kind, titleText, data, options, autoPick = true) =>
+      Effect.gen(function* () {
+        const rec = options.find((o) => o.recommended) ?? options[0];
+        if (autopilot || (yield* away(name))) {
+          if (!autoPick) return null;
+          decidedForYou.push(`${titleText} -> ${rec.value}`);
+          return { choice: rec.value, text: "" };
+        }
+        const answer = yield* ask(name, {
+          kind, title: titleText.slice(0, 200), data, links: CONSOLE_LINK,
+          choices: options.map(({ value, description, requireReason }) => ({ value, description, ...(requireReason ? { requireReason } : {}) })),
+        });
+        return Option.isNone(answer) ? null : { choice: answer.value.choice, text: answer.value.reason ?? "" };
+      });
+    let laterAsked = 0;
+    const laterCap = cfg.limits.laterQuestions ?? DEFAULT_LATER_QUESTIONS;
+
+    // 0. Preflight: problems that would otherwise surface hours into the run.
+    const pre = yield* step("preflight", { returns: Preflight }, Effect.sync(() => preflight(project, { ...cfg, baseRef: payload.baseRef })));
+    if (pre.stopNow.length) return yield* stop(`preflight: ${pre.stopNow.join("; ")}`);
+    for (const [i, m] of pre.missing.entries()) {
+      const said = yield* choose(`preflight-${i + 1}`, "setup", `Before starting: ${m.what}. Continue without it?`, { turnsOff: m.stages }, [
+        { value: "Continue without it", description: `Recommended. These steps are skipped: ${m.stages.join(", ")}`, recommended: true },
+        { value: "Stop", description: "Fix it, then start the run again" },
+      ]);
+      if (!said || said.choice === "Stop") return yield* stop(`preflight: ${m.what}`);
+      for (const s of m.stages) stages[s] = false;
+      notRun.push(`${m.stages.join(", ")}: ${m.what}`);
+    }
 
     // 1. Explore (read-only by brief).
     const explore = payload.thread
-      ? yield* agent("explore", { thread: { threadId: payload.thread, environmentId: null }, brief: brief("explore"), timeout: "1 hour" })
-      : yield* agent("explore", { ...newThread("explore"), brief: brief("explore"), timeout: "1 hour" });
+      ? yield* must("explore", { thread: { threadId: payload.thread, environmentId: null }, brief: brief("explore"), timeout: "1 hour" })
+      : yield* must("explore", { ...newThread("explore"), brief: brief("explore"), timeout: "1 hour" });
 
     // 1b. Clarifying questions on the explore thread, answered before anything is planned.
     let clarifications = "";
-    if (cfg.stages.clarify) {
-      const clarify = yield* agent("clarify", { thread: explore.thread, brief: brief("clarify"), returns: ClarifyOut, timeout: "1 hour" });
+    if (stages.clarify) {
+      const clarify = yield* must("clarify", { thread: explore.thread, brief: brief("clarify"), returns: ClarifyOut, timeout: "1 hour" });
       const answers = [];
       for (const [i, q] of clarify.value.questions.slice(0, 8).entries()) answers.push(yield* askOne(`clarify-${i + 1}`, "clarify", q));
       const assumed = clarify.value.assumptions.map((a) => `- ${a}`).join("\n");
@@ -278,72 +547,84 @@ workflow(
         (assumed ? `\nAssumptions taken without asking (the owner may override them at approval):\n${assumed}\n` : "");
     }
 
-    // 2. Plan, with decision cards, optional mockups and an approval gate. Each revision is a new plan file.
+    // 2. Plan, with decision cards, a cross-model check, optional mockups and an approval gate.
     let version = 1;
     let notes = "";
-    let plan = yield* agent("plan-v1", {
-      ...newThread("plan"),
-      brief: brief("plan", { version, explore: explore.value, clarifications }),
-      returns: PlanOut,
-      timeout: "3 hours",
-    });
+    let plan = yield* must("plan-v1", { ...newThread("plan"), brief: brief("plan", { version, explore: explore.value, clarifications }), returns: PlanOut, timeout: "3 hours" });
     const planThread = plan.thread;
-    // A second model checks each plan version against the request and the code before the owner sees it.
-    // The planner then fixes what it agrees with. One round: the owner's review comes next anyway.
-    const checkPlan = (v) =>
+    // A second model checks the plan after the owner's decisions; the planner judges each comment on its merits.
+    const checkPlan = (v, ownerNotes) =>
       Effect.gen(function* () {
-        if (!cfg.stages.planCheck) return;
-        const check = yield* agent(`plancheck-v${v}`, {
-          ...newThread("planReview", "review"),
-          brief: brief("plancheck", { version: v, plan_path: plan.value.planPath, clarifications }),
+        if (!stages.planCheck) return;
+        const check = yield* must(`plancheck-v${v}`, {
+          ...newThread("planReview"),
+          brief: brief("plancheck", { version: v, plan_path: plan.value.planPath, clarifications, notes: ownerNotes }),
           returns: PlanCheckOut,
           timeout: "1 hour",
         });
-        const open = check.value.findings.filter((f) => f.severity !== "minor");
-        if (check.value.verdict === "ok" || open.length === 0) return;
-        plan = yield* agent(`plan-v${v}-checked`, {
+        if (check.value.findings.length === 0) return;
+        plan = note(`plan-v${v}-checked`, yield* agent(`plan-v${v}-checked`, {
           thread: planThread,
           brief:
-            `A reviewer from another model checked your plan before the owner sees it and found:\n${JSON.stringify(check.value.findings, null, 2)}\n\n` +
-            `Check each finding against the code yourself. Where it is right, fix ${plan.value.planPath}. Where you disagree, say why in one line under "Risks and open points". ` +
-            "Return the same fields.",
+            `A reviewer from another model checked your plan and wrote these comments:\n${JSON.stringify(check.value.findings, null, 2)}\n\n` +
+            "Judge each comment on its merits, from first principles: not by deferring to the reviewer, and not by defending your plan. " +
+            "Read the code, run a probe, or research (Context7, Exa, DeepWiki) where that settles it. " +
+            `Where a comment is right, fix ${plan.value.planPath}. Then add a section "Plan check" to the plan with one line per comment: ` +
+            "accepted or rejected, and the evidence. Return the same fields.",
           returns: PlanOut,
           timeout: "2 hours",
-        });
+        }));
       });
-    yield* checkPlan(version);
     let design = undefined;
     let designThread = undefined;
     let variantPicks = "";
+    let buildNotes = "";
 
     while (true) {
       // Owner decisions: one card per question, then the planner folds the answers in (at most 3 rounds).
+      // With the decisions stage off, the recommended option is taken and listed in the run's summary.
       for (let round = 1; round <= 3 && plan.value.decisions.length > 0; round++) {
         const answers = [];
         for (const [i, d] of plan.value.decisions.entries()) {
-          answers.push(yield* askOne(`decide-v${version}-r${round}-${i + 1}`, "decision", { ...d, multiSelect: false }));
+          if (stages.decisions) answers.push(yield* askOne(`decide-v${version}-r${round}-${i + 1}`, "decision", { ...d, multiSelect: false }));
+          else {
+            const pick = d.options.find((o) => o.recommended) ?? d.options[0];
+            decidedForYou.push(`${d.question} -> ${pick?.label ?? "no options"}`);
+            answers.push(`- ${d.question}\n  Owner: ${pick?.label ?? "use your judgement"} (recommended option, taken without asking)`);
+          }
         }
-        plan = yield* agent(`plan-v${version}-decided-${round}`, {
+        plan = yield* must(`plan-v${version}-decided-${round}`, {
           thread: planThread,
           brief:
-            `The owner answered your decisions:\n${answers.join("\n")}\n\n` +
+            `The owner's decisions:\n${answers.join("\n")}\n\n` +
             `Update ${plan.value.planPath} with these answers, including the "Owner decisions applied" section. ` +
             "Return the same fields. List a decision again only if an answer raised a genuinely new owner question.",
           returns: PlanOut,
           timeout: "2 hours",
         });
       }
+      yield* checkPlan(version, [notes && `Owner notes on the previous version:\n${notes}`, variantPicks && `The owner's mockup picks:\n${variantPicks}`].filter(Boolean).join("\n\n"));
 
-      // Mockups, only for work with a user interface.
-      if (cfg.stages.design && plan.value.hasUi) {
+      // Mockups or options, only for work with a user interface. New UI: static HTML (or Paper). Existing UI:
+      // options built as real components on a throwaway worktree.
+      if (stages.design && plan.value.hasUi) {
+        const existing = !!plan.value.uiExists;
         const designBrief = brief("design", {
           version,
           plan_path: plan.value.planPath,
+          design_mode: existing ? "existing-ui" : "new-ui",
+          design_in: cfg.designIn === "paper" ? "paper" : "html",
           notes: notes ? `Owner notes on the previous version, apply them:\n${notes}` : "",
         });
         design = designThread
-          ? yield* agent(`design-v${version}`, { thread: designThread, brief: designBrief, returns: DesignOut, timeout: "3 hours" })
-          : yield* agent(`design-v${version}`, { ...newThread("design"), brief: designBrief, returns: DesignOut, timeout: "3 hours" });
+          ? yield* must(`design-v${version}`, { thread: designThread, brief: designBrief, returns: DesignOut, timeout: "3 hours" })
+          : yield* must(`design-v${version}`, {
+              ...newThread("design"),
+              ...(existing ? { workspace: { type: "worktree", baseRef: setup.baseRef } } : {}),
+              brief: designBrief,
+              returns: DesignOut,
+              timeout: "3 hours",
+            });
         designThread = design.thread;
       } else {
         design = undefined; // a revised plan with no UI must not carry the earlier version's mockups forward
@@ -357,7 +638,7 @@ workflow(
           said.push(
             yield* askOne(`variant-v${version}-${i + 1}`, "variant", {
               question: `${c.title}: ${c.question}`,
-              why: `Mockups: ${design.value.indexPath}`,
+              why: `${plan.value.uiExists ? "Options built as real components" : "HTML mockups, picked at a high level only"}: ${design.value.indexPath}`,
               area: "design",
               multiSelect: false,
               // `link` is the mockup file, absolute, so the Console can show the options side by side.
@@ -365,7 +646,7 @@ workflow(
                 label: o.title,
                 description: `${o.description} (${o.link})`,
                 recommended: o.recommended,
-                link: resolve(dirname(design.value.indexPath), o.link),
+                link: /^https?:/.test(o.link) ? o.link : resolve(dirname(design.value.indexPath), o.link),
               })),
               extra: { mockups: design.value.indexPath },
             }),
@@ -375,68 +656,98 @@ workflow(
       }
       variantPicks = picks;
 
-      if (!cfg.stages.planApproval) break;
-      if (autopilot) {
-        autoAnswered.push(`Plan v${version}${design ? " and mockups" : ""} -> approved`);
+      if (!stages.planApproval) break;
+      if (autopilot || (yield* away(`approve-v${version}`))) {
+        decidedForYou.push(`Plan v${version}${design ? " and mockups" : ""} -> approved`);
         break;
       }
+      // With mockups or options, the plan and mockups also open in Plannotator for inline comments.
+      const reviewOut = join(setup.artifacts, `plannotator-v${version}.json`);
+      const inPlannotator = design
+        ? yield* step(`plannotator-v${version}`, { returns: Schema.Boolean }, Effect.sync(() => openPlannotator([plan.value.planPath, design.value.indexPath], reviewOut, `Plan v${version} and mockups`)))
+        : false;
       const verdict = yield* ask(`approve-v${version}`, {
         kind: "approval",
         title: `Approve plan v${version}${design ? " and mockups" : ""}?`,
-        data: { summary: plan.value.summary, plan: plan.value.planPath, mockups: design ? design.value.indexPath : null },
+        data: { summary: plan.value.summary, plan: plan.value.planPath, mockups: design ? design.value.indexPath : null, plannotator: inPlannotator },
         links: CONSOLE_LINK,
         choices: [
           { value: "Approve", description: "Build it" },
-          { value: "Revise", description: "Write your notes; the planner writes the next version", requireReason: true },
+          { value: "Approve with notes", description: "Build it, and the builder follows your notes (no new plan version)", requireReason: true },
+          { value: "Revise", description: inPlannotator ? "Write notes, or send comments from Plannotator first; the planner writes the next version" : "Write your notes; the planner writes the next version", requireReason: !inPlannotator },
           { value: "Stop", description: "End this run" },
         ],
       });
       if (Option.isNone(verdict) || verdict.value.choice === "Stop") return yield* stop("plan not approved");
-      if (verdict.value.choice === "Approve") break;
+      // Comments sent from Plannotator count as notes for whichever choice was made.
+      const inline = inPlannotator ? yield* step(`plannotator-read-v${version}`, { returns: Schema.NullOr(Schema.Struct({ decision: Schema.String, feedback: Schema.String })) }, Effect.sync(() => readPlannotator(reviewOut))) : null;
+      const said = [verdict.value.reason ?? "", inline?.decision === "annotated" ? inline.feedback : ""].filter(Boolean).join("\n\n");
+      if (verdict.value.choice === "Approve" || verdict.value.choice === "Approve with notes") {
+        buildNotes = said;
+        break;
+      }
       if (version >= cfg.limits.planVersions) return yield* stop(`no approval after ${version} plan versions`);
-      notes = verdict.value.reason ?? "";
+      notes = said;
       version += 1;
-      plan = yield* agent(`plan-v${version}`, {
+      plan = yield* must(`plan-v${version}`, {
         thread: planThread,
         brief: brief("plan", {
           version,
           explore: "(the explore notes are earlier in this thread)",
           notes:
-            `Owner notes on version ${version - 1}, apply them and keep everything else:\n${notes}` +
+            `Owner notes on version ${version - 1}, apply them and keep everything else. Start the plan with a section "Changed since v${version - 1}":\n${notes}` +
             (variantPicks ? `\n\nThe owner's picks among the mockup options:\n${variantPicks}` : ""),
         }),
         returns: PlanOut,
         timeout: "3 hours",
       });
-      yield* checkPlan(version);
     }
 
+    const platform = plan.value.platform ?? (plan.value.hasUi ? "web" : "other");
     const planVars = {
       plan_path: plan.value.planPath,
+      platform,
       design_line: design
-        ? ` and the approved mockups in \`${design.value.indexPath}\`` +
-          (variantPicks ? `. Where a screen has several mockup options, build the one the owner picked:\n${variantPicks}\n` : "")
+        ? ` and the approved ${plan.value.uiExists ? "options" : "mockups"} in \`${design.value.indexPath}\`` +
+          (design.value.branch ? ` (built as real components on branch \`${design.value.branch}\`: start from the picked option's code there)` : "") +
+          (variantPicks ? `. Where a screen has several options, build the one the owner picked:\n${variantPicks}\n` : "")
         : "",
     };
 
     // 3. Build in its own worktree; later fix rounds continue this same thread and worktree.
-    const build = yield* agent("build", {
+    let build = yield* must("build", {
       ...newThread("build"),
-      brief: brief("build", planVars),
+      brief: brief("build", { ...planVars, build_notes: buildNotes ? `The owner approved the plan with these notes; follow them:\n${buildNotes}` : "" }),
       workspace: { type: "worktree", baseRef: setup.baseRef },
       returns: BuildOut,
       timeout: "6 hours",
     });
+    // The builder may ask the owner when it hits a real unknown (shared cap with other later questions).
+    while (build.value.question && laterAsked < laterCap) {
+      laterAsked += 1;
+      const answer = yield* askOne(`later-${laterAsked}`, "later", { ...build.value.question, area: "technical", multiSelect: false });
+      build = yield* must(`build-answered-${laterAsked}`, {
+        thread: build.thread,
+        brief: `The owner answered your question:\n${answer}\n\nContinue the build from where you stopped and return the same fields. Ask again only if you are blocked again.`,
+        returns: BuildOut,
+        timeout: "6 hours",
+      });
+    }
     const branch = build.value.branch;
+    const buildThread = build.thread;
+    const branchProblem = yield* step("check-branch", { returns: Schema.NullOr(Schema.String) }, Effect.sync(() => checkBranch(project, branch, setup.baseRef)));
+    if (branchProblem) return yield* stop(`build: ${branchProblem}`);
     const fix = (name, label, findings) =>
-      agent(name, { thread: build.thread, brief: brief("fix", { label, findings }), returns: Summary, timeout: "3 hours" });
+      must(name, { thread: buildThread, brief: brief("fix", { label, findings }), returns: Summary, timeout: "3 hours" });
+    const unchecked = []; // fixes made in the last round of a loop, which nothing checked again
 
-    // 4. Cross-vendor review, each round in a fresh worktree of the build branch.
+    // 4. Cross-vendor review, each round in a fresh worktree of the build branch. Every round's real findings
+    // are fixed, the last one too; the builder's reasons for leaving a finding go to the next reviewer.
     let review = undefined;
     let previous = "";
     const scope = []; // problems outside the task, from the reviewer and the tester
     for (let r = 1; r <= cfg.limits.reviewRounds; r++) {
-      review = yield* agent(`review-${r}`, {
+      review = yield* must(`review-${r}`, {
         ...newThread("review"),
         brief: brief("review", { ...planVars, round: r, branch, previous }),
         workspace: { type: "worktree", baseRef: branch },
@@ -445,21 +756,84 @@ workflow(
       });
       scope.push(...(review.value.outOfScope ?? []));
       const open = review.value.findings.filter((f) => f.severity !== "minor");
-      if (review.value.verdict === "clean" || open.length === 0 || r === cfg.limits.reviewRounds) break;
-      yield* fix(`fix-review-${r}`, `review round ${r}`, JSON.stringify(review.value.findings, null, 2));
-      previous = `Findings from round ${r}; check each one is really fixed:\n${JSON.stringify(open, null, 2)}`;
+      if (review.value.verdict === "clean" || open.length === 0) break;
+      const fixed = yield* fix(`fix-review-${r}`, `review round ${r}`, JSON.stringify(review.value.findings, null, 2));
+      if (r === cfg.limits.reviewRounds) { unchecked.push(...open.map((f) => `review: ${f.summary} (${f.file})`)); break; }
+      previous =
+        `Findings from round ${r}:\n${JSON.stringify(open, null, 2)}\n\nThe builder's answer:\n${fixed.value.summary}\n\n` +
+        "Check each finding is really fixed. Where the builder left one, its reason is a claim: judge it against the code and say whether it holds.";
     }
 
     // 5. Simplify, by the builder.
-    if (cfg.stages.simplify) {
-      yield* agent("simplify", { thread: build.thread, brief: brief("simplify"), returns: Summary, timeout: "1 hour" });
+    if (stages.simplify) yield* maybe("simplify", { thread: buildThread, brief: brief("simplify"), returns: Summary, timeout: "1 hour" });
+
+    // 6. Out-of-scope findings from the review. A fix that is clear on its merits is made without asking and
+    // listed in the summary and the PR; one with a real trade-off goes to the owner with options. The tester's
+    // findings come after the test loop and are saved or asked about, never fixed in this run (that would ship
+    // untested code). A second report that looks like one already listed is folded into it.
+    const scopeLog = [];
+    const savedItems = [];
+    const ignoredItems = [];
+    const handleScope = (prefix, list, allowFix) =>
+      Effect.gen(function* () {
+        const items = [];
+        for (const s of list) {
+          const match = items.find((it) => sameFinding(it, s));
+          if (!match) items.push({ ...s });
+          else if (match.summary !== s.summary) match.why = `${match.why}\nAlso reported as: ${s.summary}`;
+        }
+        items.splice(MAX_SCOPE_ITEMS);
+        const fixNow = [];
+        for (const [i, item] of items.entries()) {
+          let choice;
+          if (item.clearFix && allowFix) choice = "Fix now";
+          else {
+            const offered = (item.options ?? []).length
+              ? item.options.map((o) => ({ value: o.label, description: o.description, recommended: o.recommended }))
+              : [{ value: "Save for a new run", description: "Keep it in the project's follow-ups list", recommended: true }];
+            const extra = [
+              ...(allowFix ? [{ value: "Fix now", description: "The builder fixes it on this branch before the pull request" }] : []),
+              { value: "Save for a new run", description: "Keep it in the project's follow-ups list" },
+              { value: "Ignore", description: "Drop it; later runs won't raise it again" },
+            ].filter((x) => !offered.some((o) => o.value === x.value));
+            const said = yield* choose(`${prefix}-${i + 1}`, "scope", `Outside this task: ${item.summary}`, { why: item.why, file: item.file ?? null }, [...offered, ...extra]);
+            choice = said ? `${said.choice}${said.text ? `: ${said.text}` : ""}` : "Save for a new run";
+            if (said && ["Fix now", "Ignore", "Save for a new run"].includes(said.choice)) choice = said.choice;
+          }
+          if (choice === "Fix now") fixNow.push(item);
+          else if (choice === "Ignore") ignoredItems.push(item);
+          else if (choice === "Save for a new run") savedItems.push(item);
+          else fixNow.push({ ...item, why: `${item.why}\nThe owner chose: ${choice}` });
+          scopeLog.push(`- ${item.summary}${item.file ? ` (${item.file})` : ""}: ${item.clearFix && allowFix ? "fixed without asking (clear fix)" : choice}`);
+        }
+        if (fixNow.length > 0 && allowFix) yield* fix(`fix-${prefix}`, "problems outside the task (fix the clear ones as described; the owner chose the others)", JSON.stringify(fixNow, null, 2));
+        else if (fixNow.length > 0) savedItems.push(...fixNow);
+      });
+    yield* handleScope("scope", scope.splice(0), true);
+
+    // 7. CodeRabbit, by the builder, before anything is pushed.
+    const coderabbit = stages.coderabbit ? yield* maybe("coderabbit", { thread: buildThread, brief: brief("coderabbit"), returns: CodeRabbitOut, timeout: "2 hours" }) : null;
+
+    // 8. UI polish: a second model grades desktop and phone screenshots once; the builder fixes the clear
+    // problems; one re-shoot. It never loops.
+    let polishNote = "not run";
+    if (stages.polish && plan.value.hasUi) {
+      const graded = yield* maybe("polish-1", { ...newThread("polish"), brief: brief("polish", { ...planVars, branch, round: 1 }), workspace: { type: "worktree", baseRef: branch }, returns: PolishOut, timeout: "2 hours" });
+      const clear = graded ? graded.value.findings.filter((f) => f.clear) : [];
+      polishNote = graded ? `${graded.value.findings.length} problems, ${clear.length} clear; report ${graded.value.reportPath}` : "failed";
+      if (clear.length > 0) {
+        yield* fix("fix-polish", "UI polish (fix each clear problem; leave the rest)", JSON.stringify(clear, null, 2));
+        const again = yield* maybe("polish-2", { ...newThread("polish"), brief: brief("polish", { ...planVars, branch, round: 2 }), workspace: { type: "worktree", baseRef: branch }, returns: PolishOut, timeout: "1 hour" });
+        if (again) polishNote += `; after fixes: ${again.value.findings.length} left, report ${again.value.reportPath}`;
+      }
     }
 
-    // 6. Test the branch in a real browser; failures go back to the builder.
+    // 9. Test the branch the way its user gets it; real failures go back to the builder, the last round's too.
+    // A PARTIAL or BLOCKED result starts no fix round: the setup stopped the tester, not the code.
     let test = undefined;
     let asked = 0;
     for (let t = 1; t <= cfg.limits.testRounds; t++) {
-      test = yield* agent(`test-${t}`, {
+      test = yield* must(`test-${t}`, {
         ...newThread("test"),
         brief: brief("test", { ...planVars, round: t, branch }),
         workspace: { type: "worktree", baseRef: branch },
@@ -471,7 +845,7 @@ workflow(
         asked += 1;
         scope.push(...(test.value.outOfScope ?? [])); // the follow-up reply replaces this one
         const answer = yield* askOne(`test-question-${asked}`, "test", { ...test.value.question, area: "technical", multiSelect: false });
-        test = yield* agent(`test-${t}-answered-${asked}`, {
+        test = yield* must(`test-${t}-answered-${asked}`, {
           thread: test.thread,
           brief:
             `The owner answered your question:\n${answer}\n\n` +
@@ -481,137 +855,153 @@ workflow(
         });
       }
       scope.push(...(test.value.outOfScope ?? []));
-      if (["PASSED", "BLOCKED"].includes(test.value.status) || t === cfg.limits.testRounds) break;
+      if (test.value.status !== "FAILED" || test.value.failures.length === 0) break;
       yield* fix(`fix-test-${t}`, `test round ${t}`, `${test.value.failures.join("\n")}\n\nFull report: ${test.value.reportPath}`);
+      if (t === cfg.limits.testRounds) { unchecked.push(...test.value.failures.map((f) => `test: ${f}`)); break; }
     }
+    yield* handleScope("scope-test", scope.splice(0), false);
+    if (ignoredItems.length) yield* step("remember-ignored", { returns: SaveOut }, Effect.sync(() => rememberIgnored(setup.memory, setup.date, ignoredItems)));
+    if (savedItems.length) yield* step("save-follow-ups", { returns: SaveOut }, Effect.sync(() => saveFollowUps(project, run.id, setup.date, savedItems)));
 
-    // 6b. Out-of-scope findings: the owner decides about each one. "Fix now" goes to the builder before
-    // CodeRabbit runs; "save" goes to the project's follow-ups file, which the Console can start a run from.
-    // A second report that looks like one already listed is folded into it, wording kept, so a wrong match
-    // still shows the owner both texts instead of dropping one.
-    const items = [];
-    for (const s of scope) {
-      const match = items.find((it) => sameFinding(it, s));
-      if (!match) items.push({ ...s });
-      else if (match.summary !== s.summary) match.why = `${match.why}\nAlso reported as: ${s.summary}`;
-    }
-    items.splice(MAX_SCOPE_ITEMS);
-    const scopeLog = [];
-    const fixNow = [];
-    const saved = [];
-    for (const [i, item] of items.entries()) {
-      let choice = "Save for a new run";
-      if (!autopilot) {
-        const answer = yield* ask(`scope-${i + 1}`, {
-          kind: "scope",
-          title: `Outside this task: ${item.summary}`.slice(0, 200),
-          data: { why: item.why, file: item.file ?? null },
-          links: CONSOLE_LINK,
-          choices: [
-            { value: "Save for a new run", description: "Recommended. Keep it in the project's follow-ups list" },
-            { value: "Fix now", description: "The builder fixes it on this branch before the pull request" },
-            { value: "Ignore", description: "Drop it" },
-          ],
-        });
-        if (Option.isSome(answer)) choice = answer.value.choice;
+    // 10. CodeRabbit Verify: web apps only. Its bugs feed the risk score. A repository not set up yet is
+    // offered once per project; the answer is kept in the project's settings.
+    let verify = null;
+    if (stages.verify && platform === "web" && settings.verify !== false) {
+      verify = yield* maybe("verify", { ...newThread("test"), brief: brief("verify", { branch, setup_allowed: "no" }), workspace: { type: "worktree", baseRef: branch }, returns: VerifyOut, timeout: "1 hour" });
+      if (verify && verify.value.status === "not-onboarded") {
+        const said = yield* choose("verify-onboard", "verify", `Set up CodeRabbit Verify for ${setup.name}? It tests the web app in a browser after each run.`, { project }, [
+          { value: "Set it up", description: "Recommended. About 15 minutes once; free during its beta", recommended: true },
+          { value: "Not for this project", description: "Never ask again for this project" },
+        ]);
+        if (said?.choice === "Set it up") {
+          verify = yield* maybe("verify-setup", { thread: verify.thread, brief: brief("verify", { branch, setup_allowed: "yes" }), returns: VerifyOut, timeout: "1 hour" });
+          if (verify && verify.value.status !== "not-onboarded") yield* step("verify-on", { returns: SaveOut }, Effect.sync(() => saveSetting(setup.memory, "verify", true)));
+        } else if (said?.choice === "Not for this project") yield* step("verify-off", { returns: SaveOut }, Effect.sync(() => saveSetting(setup.memory, "verify", false)));
       }
-      (choice === "Fix now" ? fixNow : choice === "Ignore" ? [] : saved).push(item);
-      scopeLog.push(`- ${item.summary}${item.file ? ` (${item.file})` : ""}: ${choice}${autopilot ? " (auto-answered by autopilot, not the owner's choice)" : ""}`);
-    }
-    if (fixNow.length > 0) yield* fix("fix-scope", "problems outside the task that the owner chose to fix now", JSON.stringify(fixNow, null, 2));
-    if (saved.length > 0) {
-      yield* step("save-follow-ups", { returns: SaveOut }, Effect.sync(() => saveFollowUps(project, run.id, setup.date, saved)));
     }
 
-    // 7. CodeRabbit before anything is pushed.
-    const coderabbit = cfg.stages.coderabbit
-      ? yield* agent("coderabbit", { thread: build.thread, brief: brief("coderabbit"), returns: Summary, timeout: "2 hours" })
-      : undefined;
-
-    // 8. Pull request, only after the owner says so.
+    // What happened, for the risk assessment, project memory and the run's summary.
     const openFindings = review ? review.value.findings.filter((f) => f.severity !== "minor").length : 0;
-    // What happened, for the risk assessment and for project memory.
     const results = [
+      `Model profile: ${cfg.models}`,
       `Build: ${build.value.summary}`,
       `Checks the builder ran: ${build.value.checks.join("; ") || "none"}`,
       `Not verified by the builder: ${build.value.notVerified.join("; ") || "nothing listed"}`,
-      `Review: ${review ? `${review.value.verdict}, ${openFindings} blocking or major findings still open` : "not run"}${review && openFindings ? `\n${JSON.stringify(review.value.findings.filter((f) => f.severity !== "minor"), null, 2)}` : ""}`,
+      `Review: ${review ? `${review.value.verdict}, ${openFindings} blocking or major findings in the last round` : "not run"}`,
+      `Fixed, not re-checked (fixes from the last round of a loop): ${unchecked.join("; ") || "none"}`,
+      `CodeRabbit: ${coderabbit ? `${coderabbit.value.summary} (${coderabbit.value.blockers} blockers left)` : "not run"}`,
+      `UI polish: ${polishNote}`,
       `Test: ${test ? `${test.value.status}; report ${test.value.reportPath}; failures: ${test.value.failures.join("; ") || "none"}; not tested: ${test.value.notTested.join("; ") || "nothing listed"}` : "not run"}`,
-      `CodeRabbit: ${coderabbit ? coderabbit.value.summary : "not run"}`,
-      `Out-of-scope findings and the owner's choice:\n${scopeLog.join("\n") || "None."}`,
+      `CodeRabbit Verify: ${verify ? `${verify.value.status}: ${verify.value.summary}${verify.value.bugs.length ? `\n${verify.value.bugs.join("\n")}` : ""}` : "not run"}`,
+      `Out-of-scope findings and what happened to each:\n${scopeLog.join("\n") || "None."}`,
+      `Decided by the harness while the owner was away, or by recommendation: ${decidedForYou.join("; ") || "nothing"}`,
+      `Steps not run: ${notRun.join("; ") || "none"}`,
       clarifications ? `Owner's answers before planning:\n${clarifications}` : "",
-    ]
-      .filter(Boolean)
-      .join("\n\n");
+    ].filter(Boolean).join("\n\n");
 
-    // 7b. A different model writes the pull request description and scores the risk of merging.
-    const risk = cfg.stages.pr
-      ? yield* agent("risk", {
-          ...newThread("review"),
-          brief: brief("risk", { ...planVars, branch, results }),
-          workspace: { type: "worktree", baseRef: branch },
-          returns: RiskOut,
-          timeout: "1 hour",
-        })
-      : undefined;
+    // 11. A different model writes the pull request description and scores the risk of merging.
+    const risk = stages.pr
+      ? yield* maybe("risk", { ...newThread("risk"), brief: brief("risk", { ...planVars, branch, results }), workspace: { type: "worktree", baseRef: branch }, returns: RiskOut, timeout: "1 hour" })
+      : null;
 
+    // 12. Project memory, before the pull request so the PR step reads it too.
+    const learned = stages.memory
+      ? yield* maybe("learn", { ...newThread("memory"), brief: brief("learn", { results: `${results}\n\nRun files: ${setup.artifacts}` }), returns: LearnOut, timeout: "1 hour" })
+      : null;
+
+    // 13. Pull request, merge and deploy: no question unless something failed.
     let prUrl = null;
-    if (cfg.stages.pr) {
-      const r = risk.value.risk;
-      const go = yield* ask("open-pr", {
-        kind: "pr",
-        title: `Open a PR for ${branch}? Risk ${r.score}/10, ${r.verdict}. Tests ${test ? test.value.status : "not run"}, ${openFindings} open review findings`.slice(0, 200),
-        links: CONSOLE_LINK,
-        data: {
-          risk: r,
-          description: risk.value.descriptionPath,
-          build: build.value.summary,
-          test: test ? test.value.reportPath : null,
-          coderabbit: coderabbit ? coderabbit.value.summary : null,
-          notVerified: build.value.notVerified,
-        },
-        choices: [
-          { value: "Open PR", description: "Push the branch and open a pull request" },
-          { value: "Keep local", description: "Leave the branch in its worktree" },
-        ],
-      });
-      if (Option.isSome(go) && go.value.choice === "Open PR") {
-        const r2 = risk.value.risk;
-        const body_line =
-          `Use \`${risk.value.descriptionPath}\` as the body. Update it first if anything changed since it was written. ` +
-          "If that file is missing or lacks a section, write the body yourself with these sections: Summary, Changes, Out-of-scope findings, " +
-          `Testing (status ${test ? test.value.status : "not run"}${test ? `, report ${test.value.reportPath}` : ""}; every command run and its result), ` +
-          `and Risk assessment (${r2.score}/10, ${r2.level}, ${r2.verdict}: ${r2.summary}).`;
-        const pr = yield* agent("pr", { thread: build.thread, brief: brief("pr", { branch, body_line }), returns: PrOut, timeout: "1 hour" });
-        prUrl = pr.value.url;
-        // Ties the run to its pull request, so the PR's view and `t3 workflow list --subject <url>` show it.
-        if (/^https?:\/\//.test(prUrl)) yield* subject(prUrl);
+    let merged = false;
+    let deployed = null;
+    if (stages.pr) {
+      const r2 = risk ? risk.value.risk : null;
+      const body_line =
+        (risk ? `Use \`${risk.value.descriptionPath}\` as the body. Update it first if anything changed since it was written. ` : "") +
+        "If that file is missing or lacks a section, write the body yourself with these sections: Summary, Changes, Out-of-scope findings, " +
+        `Testing (status ${test ? test.value.status : "not run"}${test ? `, report ${test.value.reportPath}` : ""}; every command run and its result, and the proof for each requirement), ` +
+        `and Risk assessment${r2 ? ` (${r2.score}/10, ${r2.level}, ${r2.verdict}: ${r2.summary})` : ""}.`;
+      const pr = yield* must("pr", { thread: buildThread, brief: brief("pr", { branch, body_line }), returns: PrOut, timeout: "1 hour" });
+      prUrl = pr.value.url;
+      // Ties the run to its pull request, so the PR's view and `t3 workflow list --subject <url>` show it.
+      if (/^https?:\/\//.test(prUrl)) yield* subject(prUrl);
+
+      // Merge only when nothing is left that a person should weigh first; otherwise ask.
+      const why = [
+        pr.value.trackedSecrets.length ? `secret files are tracked in git: ${pr.value.trackedSecrets.join(", ")}` : "",
+        test && test.value.status !== "PASSED" ? `the test loop ended ${test.value.status}` : "",
+        coderabbit && coderabbit.value.blockers > 0 ? `CodeRabbit left ${coderabbit.value.blockers} blockers` : "",
+        r2 && r2.verdict === "Block" ? `the risk check says Block: ${r2.summary}` : "",
+        unchecked.length ? `${unchecked.length} fixes from a last round were not re-checked` : "",
+      ].filter(Boolean);
+      let mergeIt = stages.merge && /^https?:\/\//.test(prUrl);
+      if (mergeIt && why.length) {
+        const said = yield* choose("merge-anyway", "merge", `Merge ${branch}? ${why.join("; ")}`, { pr: prUrl, why }, [
+          { value: "Leave the PR open", description: "Recommended. Look at it first", recommended: true },
+          { value: "Merge anyway", description: "Merge and deploy now" },
+        ]);
+        mergeIt = said?.choice === "Merge anyway";
+      }
+      if (mergeIt) {
+        const at = yield* pullRequests.wait("pr-checks", { project, url: prUrl }, { until: "checks", timeout: "1 hour" });
+        if (Option.isSome(at) && at.value.state === "open" && ["passing", "none"].includes(at.value.checks)) {
+          yield* step("merge", { returns: Schema.Void }, pullRequests.act({ project, url: prUrl }, "merge"));
+          merged = true;
+        } else notRun.push(`merge: the pull request's checks are ${Option.isSome(at) ? `${at.value.state}/${at.value.checks}` : "still pending after an hour"}`);
+      }
+
+      // Deploy: web projects only, unless the project is marked no-deploy. The first deploy asks where it goes
+      // (a new subdomain is a DNS change, which the owner confirms once); later runs reuse the saved answer.
+      const deployOn = merged && stages.deploy && platform === "web" && cfg.deploy !== false && settings.deploy !== false;
+      if (deployOn) {
+        let target = settings.deploy ?? null;
+        if (!target) {
+          const said = yield* choose("deploy-first", "deploy", `First deploy of ${setup.name}: where should it go?`, { project, subdomain: `${setup.name}.${SUBDOMAIN_ROOT}` }, [
+            { value: `Public at ${setup.name}.${SUBDOMAIN_ROOT}`, description: "Recommended. Anyone with the link can open it", recommended: true },
+            { value: `Behind a login at ${setup.name}.${SUBDOMAIN_ROOT}`, description: "Only people with the login get in" },
+            { value: "Other address", description: "Name the subdomain and public or login", requireReason: true },
+            { value: "Don't deploy this project", description: "Stop after merge, now and in later runs" },
+          ], false);
+          if (said === null) notRun.push("deploy: a first deploy needs the owner's answer (it adds a DNS record), and the owner was away or did not answer");
+          else if (said.choice.startsWith("Don't deploy")) yield* step("deploy-off", { returns: SaveOut }, Effect.sync(() => saveSetting(setup.memory, "deploy", false)));
+          else {
+            const chosen = said.text ? `${said.choice}: ${said.text}` : said.choice;
+            target = chosen;
+            yield* step("deploy-target", { returns: SaveOut }, Effect.sync(() => saveSetting(setup.memory, "deploy", chosen)));
+          }
+        }
+        if (target) {
+          const d = yield* maybe("deploy", { ...newThread("build"), brief: brief("deploy", { target, pr: prUrl }), returns: DeployOut, timeout: "2 hours" });
+          deployed = d ? d.value : null;
+        }
       }
     }
 
-    // 9. Project memory: what this run had to find out, written down for the next one.
-    const learned = cfg.stages.memory
-      ? yield* agent("learn", {
-          ...newThread("memory", "explore"),
-          brief: brief("learn", { results: `${results}\n\nPull request: ${prUrl ?? "not opened"}\nRun files: ${setup.artifacts}` }),
-          returns: Summary,
-          timeout: "1 hour",
-        })
-      : undefined;
+    // 14. Clean up worktrees, then report what the run cost.
+    if (merged) worktrees.push(build.value.worktreePath);
+    if (design?.value.worktree) worktrees.push(design.value.worktree);
+    yield* step.try("cleanup", { returns: Schema.Array(Schema.String) }, Effect.sync(() => cleanup(project, [...new Set(worktrees)])));
+    const usage = yield* step.try("usage", { returns: Usage }, Effect.sync(() => usageReport([...threads.entries()], setup.artifacts)));
 
     return {
       branch,
-      worktree: build.value.worktreePath,
+      worktree: merged ? null : build.value.worktreePath,
+      models: cfg.models,
       plan: plan.value.planPath,
       mockups: design ? design.value.indexPath : null,
       test: test ? test.value.status : null,
       testReport: test ? test.value.reportPath : null,
       openReviewFindings: openFindings,
+      fixedNotRechecked: unchecked,
       risk: risk ? risk.value.risk : null,
-      followUpsSaved: saved.length,
-      autoAnswered,
+      followUpsSaved: savedItems.length,
+      decidedForYou,
+      notRun,
       memory: learned ? learned.value.summary : null,
+      suggestedChecks: learned ? learned.value.suggestedChecks : [],
       pr: prUrl,
+      merged,
+      deployed,
+      cost: usage.outcome === "done" ? `$${usage.value.total} at API prices (${join(setup.artifacts, "cost.md")})` : "not reported",
       artifacts: setup.artifacts,
     };
   }),

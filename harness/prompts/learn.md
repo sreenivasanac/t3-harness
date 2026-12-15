@@ -1,22 +1,23 @@
 ## Step: update project memory
 
-The run is over. Update the project's memory in `{{memory}}` so the next run starts knowing what this one had to find out. These files are read at the start of every step of every later run.
+The run is over. Update the project's memory in `{{memory}}` so the next run starts knowing what this one had to find out. Every step of every later run reads these files, and so does any agent working on this project.
 
 What happened in this run:
 
 {{results}}
 
-Three files, each plain Markdown, each at most about 150 lines:
-- `knowledge.md`: how the project is built, run and deployed; where things live; conventions the code follows; known issues and traps.
-- `testing.md`: the exact commands to install, start and test the app; test data and accounts by name; which checks are slow or flaky; what blocked testing and how it was solved.
+Files, each plain Markdown and at most about 150 lines:
+- `testing.md`: starts with a section "How to run it": how to start the app and reach each feature (a URL, a command, a seed login by name), written so a fresh agent with only this note gets there. Then the exact commands to install and test, test data and accounts by name, which checks are slow or flaky, what blocked testing and how it was solved. Fix this section wherever the tester said it was wrong.
+- `knowledge.md`: how the project is built, run and deployed; where things live; conventions the code follows; known traps. A section "Suggested checks" lists checks (a test, lint rule or hook) for mistakes that came back in this or earlier runs; the next run builds them, so remove each one once it exists.
 - `preferences.md`: decisions the owner made that will come up again (style, scope, tools, what to ask about and what not to).
 
 Rules:
-- Write only what you verified in this run and what will still be true next time. No task-specific detail, no status, no praise.
-- Read each file first. Merge with what is there: correct a line that turned out wrong, delete one that is stale, do not repeat one that is already there.
+- A fact goes in only if the next agent wouldn't quickly find it in the code, README or tests, and it will still be true next time. No task-specific detail, no status, no praise.
+- Read each file first. Merge with what is there: correct a line that turned out wrong, delete one whose file or command no longer exists, and keep each fact in one place.
+- A mistake that came back despite a note becomes a suggested check, not a longer note.
 - One fact per bullet, with the date (`{{date}}`) in brackets at its end. Name files and commands exactly.
-- An answer marked "auto-answered by autopilot" was picked by the harness, not by the owner. It is not a preference: leave it out of `preferences.md`.
-- Never write a secret, a token, a password or the contents of an `.env` file. Name the key, not its value.
-- If this run taught nothing durable for a file, leave that file unchanged.
+- An answer marked as decided by the harness was not the owner's: it stays out of `preferences.md`.
+- Name a key, never its value: no secret, token, password or `.env` contents.
+- If this run taught nothing durable for a file, leave it unchanged.
 
-Return a summary of what you added, changed and removed, at most 80 words.
+Return a `summary` of what you added, changed and removed (at most 80 words), and `suggestedChecks` (the ones you listed, one line each).

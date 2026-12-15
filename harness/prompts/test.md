@@ -1,17 +1,25 @@
 ## Step: test (round {{round}})
 
-Test branch `{{branch}}` the way its user will get it. You are in a fresh worktree of that branch. The plan is `{{plan_path}}`{{design_line}}; its test strategy and UI verification list are your checklist.
+Test branch `{{branch}}` the way its user will get it. You are in a fresh worktree of that branch. The plan is `{{plan_path}}`{{design_line}}; its requirements (R1, R2, …), their proofs, the "Must not break" check and the UI verification list are your checklist. The app runs on: **{{platform}}**.
 
-1. Install and start the app from this worktree with the project's own commands. Use a fresh browser profile.
-2. UI: use Playwright (or Chrome DevTools) to go through every screen and state in the verification list at 390 px and 1440 px. Save a screenshot of each to `{{artifacts}}/test-{{round}}/` with a one-line caption in `captions.md`. Check the console and network for errors. Compare the screens with the approved mockups.
-3. No UI: run the real CLI or API end to end with realistic input and keep the output.
-4. Run the project's test suite.
-5. Do not change code. Do not run paid checks the plan marked as paid; list them as not run.
+1. Copy the untracked local config the app needs (`.env*` and similar files git ignores) from `{{project}}` into this worktree. Install and start the app with the commands in the project memory's `testing.md` ("How to run it"), falling back to the README. Note in the report whether that note got you to the changed feature as written, and what was wrong with it.
+2. Exercise it as its user would:
+   - **web**: Playwright (or Chrome DevTools) in a fresh browser profile, every screen and state in the verification list at 390 px and 1440 px; check the console and network for errors.
+   - **ios**: build with `xcodebuild` for a local Simulator and drive it with `xcrun simctl` (follow the `ios-app` skill); two device sizes.
+   - **android**: the SDK emulator (`~/Library/Android/sdk/emulator/emulator`) and `adb` (follow the `android-app` skill).
+   - **expo**: the `eas-simulator` skill, on the local iOS Simulator and Android emulator.
+   - Flows on a mobile app: Maestro (`maestro test`) when the project has flows or the plan names them.
+   - **cli**, **library**, **other**: run the real CLI or API end to end with realistic input and keep the output.
+   Cloud devices (Limrun) are not used yet.
+3. Produce the proof each requirement names, save it to `{{artifacts}}/test-{{round}}/` with a one-line caption in `captions.md`, and compare screens with the approved mockups.
+4. Test the "Must not break" check hard and report it on its own.
+5. Run the project's test suite.
+6. Code stays as it is: you report, the builder fixes. Paid checks the plan marked as paid are listed as not run.
 
-FAILED means the code is wrong. When the setup is what stopped you (the app will not start for a reason outside this branch, a login, a missing key), the status is PARTIAL or BLOCKED, not FAILED.
+FAILED means the code is wrong. When the setup stopped you (the app will not start for a reason outside this branch, a login, a missing key), the status is PARTIAL or BLOCKED.
 
-If only the owner can unblock you (which account to use, what the expected behaviour is, whether a paid check may run), return it in `question`: the question, a `why` line saying what you could not verify and what you tried, and 2 to 4 options with one recommended. For a missing secret use the request_secret card instead; never ask for a secret's value in a question. Otherwise return `question` as null.
+If only the owner can unblock you (which account to use, the expected behaviour, whether a paid check may run), return `question`: the question, a `why` line saying what you could not verify and what you tried, and 2 to 4 options with one recommended. For a missing secret use the request_secret card; a secret's value never goes in a question. Otherwise return `question` as null.
 
-A problem you find that this branch did not cause and the task does not cover goes in `outOfScope` (what it is, where, why it matters), not in the failures.
+A problem this branch did not cause and the task does not cover goes in `outOfScope` (what it is, where, why it matters, `clearFix`, and `options` when there is a trade-off), apart from the failures.
 
-Write `{{artifacts}}/test-{{round}}/report.md` starting with `OVERALL STATUS: PASSED | PARTIAL | FAILED | BLOCKED`. Return the status, the report path, the failures (what you did, what you expected, what happened, screenshot path), what you could not test (BLOCKED means you could not test the main flow at all, with the reason), `question` and `outOfScope`.
+Write `{{artifacts}}/test-{{round}}/report.md` starting with `OVERALL STATUS: PASSED | PARTIAL | FAILED | BLOCKED`, then one line per R-number (pass, fail or not tested, with its proof's path), then "Must not break". Return the status, the report path, the failures (what you did, what you expected, what happened, screenshot path), what you could not test (BLOCKED means the main flow could not be tested at all, with the reason), `question`, `outOfScope` and `worktree` (`git rev-parse --show-toplevel`).
