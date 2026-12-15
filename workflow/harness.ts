@@ -108,7 +108,9 @@ function setupRun(payload, runId) {
   if (payload.deploy === false) config.deploy = false;
   for (const r of ROLES) if (!config.roles?.[r]?.model) throw new Error(`model profile "${models}" has no model for step "${r}"`);
 
-  const baseRef = payload.baseRef ?? git(project, ["rev-parse", "--abbrev-ref", "HEAD"]);
+  // `symbolic-ref` names the branch even before the first commit, so preflight (not setup) reports a repo with none.
+  let baseRef = payload.baseRef;
+  if (!baseRef) { try { baseRef = git(project, ["symbolic-ref", "--short", "HEAD"]); } catch { baseRef = "HEAD"; } }
   const artifacts = join(project, ".t3", "harness", "runs", runId);
   mkdirSync(artifacts, { recursive: true });
   // Model names and modes only: no prompts, no secrets.
