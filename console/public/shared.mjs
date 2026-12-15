@@ -2,9 +2,9 @@
 // so the browser loads this same file and `node --test console/test.mjs` covers it.
 
 // Roles live in model profiles (~/.t3/harness/models/<name>.json), apart from the harness settings.
-export const ROLES = ["explore", "plan", "planReview", "design", "build", "review", "polish", "test", "risk", "memory"];
+export const ROLES = ["explore", "plan", "planReview", "design", "build", "review", "review2", "polish", "test", "risk", "memory"];
 // A profile may leave these out: the workflow then uses the fallback role's model (same as workflow/harness.ts).
-export const ROLE_FALLBACK = { planReview: "review", polish: "review", risk: "review", memory: "explore" };
+export const ROLE_FALLBACK = { planReview: "review", polish: "review", risk: "review", review2: "risk", memory: "explore" };
 export const OPTIONAL_ROLES = Object.keys(ROLE_FALLBACK);
 export const RUNTIME_MODES = ["auto", "auto-accept-edits", "approval-required", "full-access"];
 export const STAGES = ["clarify", "decisions", "planCheck", "planApproval", "design", "simplify", "coderabbit", "polish", "verify", "memory", "pr", "merge", "deploy"];
@@ -139,6 +139,7 @@ export function stepRole(name) {
   if (/^design-v\d/.test(n)) return ["design"];
   if (/^polish-\d/.test(n)) return ["polish", "review"];
   if (["build", "simplify", "coderabbit", "pr", "deploy"].includes(n) || n.startsWith("fix-") || n.startsWith("build-")) return ["build"];
+  if (/^review-\d+-b$/.test(n)) return ["review2", "risk", "review"]; // second reviewer on high-risk plans
   if (/^review-\d/.test(n)) return ["review"];
   if (n === "risk") return ["risk", "review"];
   if (/^test-\d/.test(n) || n === "verify" || n === "verify-setup") return ["test"];
@@ -203,7 +204,7 @@ export const WORKFLOW_STEPS = [
   { id: "design", label: "Mockups (UI tasks)", kind: "agent", stage: "design", role: "design", prompt: "design", match: "must(`design-v" },
   { id: "approve", label: "Plan approval", kind: "ask", stage: "planApproval", role: null, prompt: null, match: "ask(`approve-v" },
   { id: "build", label: "Build", kind: "agent", stage: null, role: "build", prompt: "build", match: 'must("build"' },
-  { id: "review", label: "Cross-vendor review, fixed by the builder", kind: "agent", stage: null, role: "review", prompt: "review", match: "must(`review-" },
+  { id: "review", label: "Cross-vendor review, fixed by the builder", kind: "agent", stage: null, role: "review", prompt: "review", match: "reviewer(`review-" },
   { id: "simplify", label: "Simplify", kind: "agent", stage: "simplify", role: "build", prompt: "simplify", match: 'maybe("simplify"' },
   { id: "scope", label: "Out-of-scope fixes", kind: "agent", stage: null, role: "build", prompt: "fix", match: 'handleScope("scope"' },
   { id: "coderabbit", label: "CodeRabbit", kind: "agent", stage: "coderabbit", role: "build", prompt: "coderabbit", match: 'maybe("coderabbit"' },
@@ -221,8 +222,8 @@ export const WORKFLOW_STEPS = [
 export function roleIn(profile, r) {
   const own = profile?.roles?.[r], fb = ROLE_FALLBACK[r];
   return {
-    role: own ?? (fb ? profile?.roles?.[fb] : undefined) ?? null,
-    mode: profile?.runtimeModes?.[r] ?? (fb ? profile?.runtimeModes?.[fb] : undefined) ?? "auto",
-    from: own ? r : fb ?? r,
+    role: own ?? (fb ? roleIn(profile, fb).role : undefined) ?? null,
+    mode: profile?.runtimeModes?.[r] ?? (fb ? roleIn(profile, fb).mode : "auto"),
+    from: own ? r : fb ? roleIn(profile, fb).from : r,
   };
 }

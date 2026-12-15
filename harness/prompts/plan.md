@@ -35,4 +35,4 @@ Write each decision for the owner, who has not read the code: plain words, what 
 
 Decisions: a choice that is really the owner's (product scope, UX, cost, vendor, anything hard to undo) goes in `decisions` (at most 6 per version) with a short reason and 2 to 4 options, one marked recommended. A choice with a clear default: take the default and state it in the plan.
 
-Return the plan path, a summary of at most 200 words, `hasUi` (the task has a user interface), `uiExists` (the screens it changes already exist in the app), `platform` ("web", "ios", "android", "expo", "macos", "cli", "library" or "other": what the user runs), and the decisions.
+Return the plan path, a summary of at most 200 words, `hasUi` (the task has a user interface), `uiExists` (the screens it changes already exist in the app), `platform` ("web", "ios", "android", "expo", "macos", "cli", "library" or "other": what the user runs), `risk` ("low": small, local, easy to undo; "high": data, money, security, auth, migrations, or many modules at once; else "medium"; it sets how hard the change is reviewed), and the decisions.

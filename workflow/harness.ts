@@ -23,7 +23,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { join, resolve, dirname, basename } from "node:path";
 
-const { workflow, step, agent, ask, stop, title, tags, subject, store, pullRequests } = T3;
+const { workflow, step, agent, ask, stop, title, tags, subject, store, pullRequests, within } = T3;
 
 // Same home as install.sh and the Console: T3CODE_HOME when set, else ~/.t3.
 const T3_HOME = globalThis.process?.env?.T3CODE_HOME ?? join(homedir(), ".t3");
@@ -40,13 +40,18 @@ const CONSOLE_LINK = [{ label: "Open in Harness Console", url: CONSOLE_URL }];
 const PROMPTS = ["common", "explore", "clarify", "plan", "plancheck", "design", "build", "review", "fix", "simplify", "polish", "test", "verify", "coderabbit", "risk", "pr", "deploy", "learn"];
 // Roles every profile must have, and the role whose model a missing optional one borrows.
 const ROLES = ["explore", "plan", "design", "build", "review", "test"];
-const ROLE_FALLBACK = { planReview: "review", polish: "review", risk: "review", memory: "explore" };
+// review2: the second reviewer on high-risk plans, from the risk scorer's vendor unless a profile names one.
+const ROLE_FALLBACK = { planReview: "review", polish: "review", risk: "review", review2: "risk", memory: "explore" };
 const DEFAULT_PROFILE = "default";
 // Most out-of-scope findings handled in one run, and the default caps on questions after planning.
 const MAX_SCOPE_ITEMS = 6;
 const DEFAULT_TEST_QUESTIONS = 2;
 const DEFAULT_LATER_QUESTIONS = 3;
 const SUBDOMAIN_ROOT = "pragnyalabs.com";
+// Most agents running at once on each provider account (T3 instanceId), shared by every harness run, so parallel
+// runs don't burn a subscription's limits together. Override in ~/.t3/harness/pools.json, e.g. {"claudeAgent": 2}.
+const DEFAULT_POOLS = { claudeAgent: 4, codex: 3, antigravity: 3, cursor: 2 };
+const DEFAULT_POOL_LIMIT = 3;
 const AWAY = store.entry("harness/away", Schema.Boolean);
 // Written into each run folder by setup, so the Console can show a step's model and mode after its thread is gone.
 const RUN_CONFIG_FILE = "config.json";
@@ -106,6 +111,8 @@ function setupRun(payload, runId) {
   config.roles = mergeRoles(mergeRoles(profile.roles, harnessConfig.roles), overrides.roles);
   config.runtimeModes = { ...(profile.runtimeModes ?? {}), ...(config.runtimeModes ?? {}) };
   if (payload.deploy === false) config.deploy = false;
+  config.pools = { ...DEFAULT_POOLS, ...readJson(join(HARNESS_HOME, "pools.json")) };
+  if (payload.lock !== undefined) config.lock = payload.lock;
   for (const r of ROLES) if (!config.roles?.[r]?.model) throw new Error(`model profile "${models}" has no model for step "${r}"`);
 
   // `symbolic-ref` names the branch even before the first commit, so preflight (not setup) reports a repo with none.
@@ -324,6 +331,8 @@ const PlanOut = Schema.Struct({
   // True when the screens the task changes already exist in the app (options are then built as real components).
   uiExists: Schema.optional(Schema.Boolean),
   platform: Schema.optional(Platform),
+  // Sets the review: low = one round, high = two reviewers from different vendors every round.
+  risk: Schema.optional(Schema.Literals(["low", "medium", "high"])),
   decisions: Schema.Array(Decision),
 });
 const DesignOut = Schema.Struct({
@@ -412,7 +421,7 @@ const Usage = Schema.Struct({ total: Schema.Number, table: Schema.String });
 workflow(
   "harness",
   {
-    version: 6,
+    version: 7,
     payload: Schema.Struct({
       project: Schema.String,
       task: Schema.String,
@@ -426,6 +435,8 @@ workflow(
       autopilot: Schema.optional(Schema.Boolean),
       // false: stop after merge, never deploy.
       deploy: Schema.optional(Schema.Boolean),
+      // Build to merge one run at a time: true locks this repository, a name locks every run that gives that name.
+      lock: Schema.optional(Schema.Union([Schema.Boolean, Schema.String])),
     }),
     asks: {
       setup: "Setup check",
@@ -461,21 +472,26 @@ workflow(
       date: setup.date, baseRef: setup.baseRef, name: setup.name, subdomain_root: SUBDOMAIN_ROOT,
     };
     const brief = (name, vars = {}) => render(`${setup.prompts.common}\n\n${setup.prompts[name]}`, { ...base, ...vars });
-    const roleOf = (r) => cfg.roles[r] ?? cfg.roles[ROLE_FALLBACK[r]];
-    const modeOf = (r) => cfg.runtimeModes?.[r] ?? (ROLE_FALLBACK[r] ? cfg.runtimeModes?.[ROLE_FALLBACK[r]] : undefined) ?? "auto";
+    const roleOf = (r) => cfg.roles[r] ?? (ROLE_FALLBACK[r] ? roleOf(ROLE_FALLBACK[r]) : undefined);
+    const modeOf = (r) => cfg.runtimeModes?.[r] ?? (ROLE_FALLBACK[r] ? modeOf(ROLE_FALLBACK[r]) : "auto");
     const newThread = (r) => ({ project, model: roleOf(r), runtimeMode: modeOf(r) });
-    const note = (name, res) => {
+    const instanceOf = new Map(); // threadId -> provider instance, so a continued thread queues in its account's pool
+    const note = (name, res, inst) => {
       const id = res?.thread?.threadId;
       if (id) threads.set(id, [...(threads.get(id) ?? []), name]);
+      if (id && inst) instanceOf.set(id, inst);
       if (res?.value?.worktree) worktrees.push(res.value.worktree);
       return res;
     };
+    // Every agent waits for a place in its provider account's pool (DEFAULT_POOLS).
+    const instOf = (opts) => opts.model?.instanceId ?? instanceOf.get(opts.thread?.threadId);
+    const pooled = (inst, eff) => (inst ? within(`account:${inst}`, { limit: cfg.pools?.[inst] ?? DEFAULT_POOL_LIMIT }, eff) : eff);
     // agent() that records its thread; a failure pauses the run (the step is needed).
-    const must = (name, opts) => Effect.map(agent(name, opts), (r) => note(name, r));
+    const must = (name, opts) => Effect.map(pooled(instOf(opts), agent(name, opts)), (r) => note(name, r, instOf(opts)));
     // agent.try(): a failure or timeout is recorded as "not run" and the run carries on.
     const maybe = (name, opts) =>
-      Effect.map(agent.try(name, opts), (r) => {
-        note(name, r);
+      Effect.map(pooled(instOf(opts), agent.try(name, opts)), (r) => {
+        note(name, r, instOf(opts));
         if (r.outcome === "failed") { notRun.push(`${name}: ${r.reason}`); return null; }
         return r;
       });
@@ -572,7 +588,7 @@ workflow(
           timeout: "1 hour",
         });
         if (check.value.findings.length === 0) return;
-        plan = note(`plan-v${v}-checked`, yield* agent(`plan-v${v}-checked`, {
+        plan = yield* must(`plan-v${v}-checked`, {
           thread: planThread,
           brief:
             `A reviewer from another model checked your plan and wrote these comments:\n${JSON.stringify(check.value.findings, null, 2)}\n\n` +
@@ -582,7 +598,7 @@ workflow(
             "accepted or rejected, and the evidence. Return the same fields.",
           returns: PlanOut,
           timeout: "2 hours",
-        }));
+        });
       });
     let design = undefined;
     let designThread = undefined;
@@ -693,7 +709,7 @@ workflow(
       const verdict = yield* ask(`approve-v${version}`, {
         kind: "approval",
         title: `Approve plan v${version}${design ? " and mockups" : ""}?`,
-        data: { summary: plan.value.summary, plan: plan.value.planPath, mockups: design ? design.value.indexPath : null, plannotator: inPlannotator },
+        data: { summary: plan.value.summary, risk: plan.value.risk ?? "medium", plan: plan.value.planPath, mockups: design ? design.value.indexPath : null, plannotator: inPlannotator },
         links: CONSOLE_LINK,
         choices: [
           { value: "Approve", description: "Build it" },
@@ -738,6 +754,10 @@ workflow(
         : "",
     };
 
+    // Build to merge, holding the run's lock when it has one ("lock" on the run or in harness.json), so runs that
+    // would touch the same code take turns. Owner questions inside still hold it. (Body kept at its old indent.)
+    const lockName = cfg.lock === true ? `repo:${project}` : typeof cfg.lock === "string" && cfg.lock ? `lock:${cfg.lock}` : null;
+    const afterApproval = Effect.gen(function* () {
     // 3. Build in its own worktree; later fix rounds continue this same thread and worktree.
     let build = yield* must("build", {
       ...newThread("build"),
@@ -771,19 +791,35 @@ workflow(
     let review = undefined;
     let previous = "";
     const scope = []; // problems outside the task, from the reviewer and the tester
-    for (let r = 1; r <= cfg.limits.reviewRounds; r++) {
-      review = yield* must(`review-${r}`, {
-        ...newThread("review"),
+    // The plan's risk sets the review: low gets one round; high gets a second reviewer from another vendor each round.
+    const planRisk = plan.value.risk ?? "medium";
+    const reviewRounds = planRisk === "low" ? 1 : cfg.limits.reviewRounds;
+    const reviewer = (name, role, r) =>
+      must(name, {
+        ...newThread(role),
         brief: brief("review", { ...planVars, round: r, branch, previous }),
         workspace: { type: "worktree", baseRef: branch },
         returns: ReviewOut,
         timeout: "2 hours",
       });
+    for (let r = 1; r <= reviewRounds; r++) {
+      // A second reviewer only counts when it runs on another provider account than the first.
+      if (planRisk === "high" && roleOf("review2")?.instanceId !== roleOf("review")?.instanceId) {
+        const [a, b] = yield* Effect.all([reviewer(`review-${r}`, "review", r), reviewer(`review-${r}-b`, "review2", r)], { concurrency: 2 });
+        review = {
+          ...a,
+          value: {
+            verdict: a.value.verdict === "clean" && b.value.verdict === "clean" ? "clean" : "changes",
+            findings: [...a.value.findings, ...b.value.findings],
+            outOfScope: [...(a.value.outOfScope ?? []), ...(b.value.outOfScope ?? [])],
+          },
+        };
+      } else review = yield* reviewer(`review-${r}`, "review", r);
       scope.push(...(review.value.outOfScope ?? []));
       const open = review.value.findings.filter((f) => f.severity !== "minor");
       if (review.value.verdict === "clean" || open.length === 0) break;
       const fixed = yield* fix(`fix-review-${r}`, `review round ${r}`, JSON.stringify(review.value.findings, null, 2));
-      if (r === cfg.limits.reviewRounds) { unchecked.push(...open.map((f) => `review: ${f.summary} (${f.file})`)); break; }
+      if (r === reviewRounds) { unchecked.push(...open.map((f) => `review: ${f.summary} (${f.file})`)); break; }
       previous =
         `Findings from round ${r}:\n${JSON.stringify(open, null, 2)}\n\nThe builder's answer:\n${fixed.value.summary}\n\n` +
         "Check each finding is really fixed. Where the builder left one, its reason is a claim: judge it against the code and say whether it holds.";
@@ -1029,5 +1065,7 @@ workflow(
       cost: usage.outcome === "done" ? `$${usage.value.total} at API prices (${join(setup.artifacts, "cost.md")})` : "not reported",
       artifacts: setup.artifacts,
     };
+    });
+    return yield* (lockName ? within(lockName, { limit: 1 }, afterApproval) : afterApproval);
   }),
 );
