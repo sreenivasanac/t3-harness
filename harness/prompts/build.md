@@ -11,7 +11,7 @@ Implement the approved plan `{{plan_path}}`{{design_line}}. You are in your own 
 - If the project memory lists suggested checks (under "Suggested checks" in `knowledge.md`) that are not built yet, build them in this branch and list them in your summary as out-of-scope fixes.
 - Run the checks, with the lint and type checks the project has. Start the app once and see the main flow work.
 - When behaviour that the README or docs describe changes, update them.
-- Commit on this branch in small, clear commits. Pushing, pull requests and deploys are later steps; everything outside this worktree stays as it is.
+- Commit on this branch in small, clear commits, staging the files you changed by name. The config you copied in stays unstaged: if `.gitignore` does not cover it yet, add the pattern (`.env*` with `!.env.example`) in your first commit. Pushing, pull requests and deploys are later steps; everything outside this worktree stays as it is.
 
 If only the owner can unblock you (a product choice the plan left open, an account), return `question` with a `why` line and 2 to 4 options, one recommended, and stop there; otherwise return `question` as null.
 

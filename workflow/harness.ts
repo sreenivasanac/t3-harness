@@ -97,12 +97,13 @@ function setupRun(payload, runId) {
   const local = readJson(join(project, ".t3", "harness.json"));
   const harness = payload.harness ?? local.harness ?? "full";
   const { harness: _ignored, ...overrides } = local;
-  const config = merge(loadChain("harnesses", harness), overrides);
+  const harnessConfig = loadChain("harnesses", harness);
+  const config = merge(harnessConfig, overrides);
   const models = payload.models ?? local.models ?? config.models ?? DEFAULT_PROFILE;
   const profile = loadChain("models", models);
   config.models = models;
   // The profile gives every role; harness or project files may still override single fields of a role.
-  config.roles = mergeRoles(profile.roles, config.roles);
+  config.roles = mergeRoles(mergeRoles(profile.roles, harnessConfig.roles), overrides.roles);
   config.runtimeModes = { ...(profile.runtimeModes ?? {}), ...(config.runtimeModes ?? {}) };
   if (payload.deploy === false) config.deploy = false;
   for (const r of ROLES) if (!config.roles?.[r]?.model) throw new Error(`model profile "${models}" has no model for step "${r}"`);
@@ -195,6 +196,8 @@ function openPlannotator(files, out, label) {
   try { bin = sh("command -v plannotator"); } catch { return false; }
   const fd = openSync(out, "w");
   const child = spawn(bin, ["annotate", ...files, "--gate", "--json", "--title", label], { detached: true, stdio: ["ignore", fd, "ignore"] });
+  // ponytail: a failed start is only swallowed (no crash); the card then offers Plannotator that never opened.
+  child.on("error", () => {});
   child.unref();
   return true;
 }
@@ -584,20 +587,24 @@ workflow(
     let variantPicks = "";
     let buildNotes = "";
 
-    while (true) {
-      // Owner decisions: one card per question, then the planner folds the answers in (at most 3 rounds).
-      // With the decisions stage off, the recommended option is taken and listed in the run's summary.
+    // Every decision answer so far, so the plan checker can compare the plan against what the owner chose.
+    const decisionLog = [];
+    // Owner decisions: one card per question, then the planner folds the answers in (at most 3 rounds).
+    // With the decisions stage off, the recommended option is taken and listed in the run's summary.
+    // `tag` keeps step names unique: decisions are taken before the plan check and again after it.
+    const decide = (tag) => Effect.gen(function* () {
       for (let round = 1; round <= 3 && plan.value.decisions.length > 0; round++) {
         const answers = [];
         for (const [i, d] of plan.value.decisions.entries()) {
-          if (stages.decisions) answers.push(yield* askOne(`decide-v${version}-r${round}-${i + 1}`, "decision", { ...d, multiSelect: false }));
+          if (stages.decisions) answers.push(yield* askOne(`decide-v${version}-${tag}-r${round}-${i + 1}`, "decision", { ...d, multiSelect: false }));
           else {
             const pick = d.options.find((o) => o.recommended) ?? d.options[0];
             decidedForYou.push(`${d.question} -> ${pick?.label ?? "no options"}`);
             answers.push(`- ${d.question}\n  Owner: ${pick?.label ?? "use your judgement"} (recommended option, taken without asking)`);
           }
         }
-        plan = yield* must(`plan-v${version}-decided-${round}`, {
+        decisionLog.push(...answers);
+        plan = yield* must(`plan-v${version}-decided-${tag}-${round}`, {
           thread: planThread,
           brief:
             `The owner's decisions:\n${answers.join("\n")}\n\n` +
@@ -607,7 +614,18 @@ workflow(
           timeout: "2 hours",
         });
       }
-      yield* checkPlan(version, [notes && `Owner notes on the previous version:\n${notes}`, variantPicks && `The owner's mockup picks:\n${variantPicks}`].filter(Boolean).join("\n\n"));
+    });
+
+    while (true) {
+      yield* decide("a");
+      yield* checkPlan(version, [
+        decisionLog.length && `The owner's decisions so far (check the plan follows them):\n${decisionLog.join("\n")}`,
+        notes && `Owner notes on the previous version:\n${notes}`,
+        variantPicks && `The owner's mockup picks:\n${variantPicks}`,
+      ].filter(Boolean).join("\n\n"));
+      // The plan check can raise new owner questions; a plan goes to design and approval only with none open.
+      yield* decide("b");
+      if (plan.value.decisions.length > 0) return yield* stop(`plan v${version} still has open decisions after 3 rounds: ${plan.value.decisions.map((d) => d.question).join("; ")}`);
 
       // Mockups or options, only for work with a user interface. New UI: static HTML (or Paper). Existing UI:
       // options built as real components on a throwaway worktree.
@@ -678,7 +696,7 @@ workflow(
         choices: [
           { value: "Approve", description: "Build it" },
           { value: "Approve with notes", description: "Build it, and the builder follows your notes (no new plan version)", requireReason: true },
-          { value: "Revise", description: inPlannotator ? "Write notes, or send comments from Plannotator first; the planner writes the next version" : "Write your notes; the planner writes the next version", requireReason: !inPlannotator },
+          { value: "Revise", description: inPlannotator ? "Write your notes (comments already sent from Plannotator are added); the planner writes the next version" : "Write your notes; the planner writes the next version", requireReason: true },
           { value: "Stop", description: "End this run" },
         ],
       });
@@ -737,6 +755,7 @@ workflow(
         timeout: "6 hours",
       });
     }
+    if (build.value.question) return yield* stop(`the builder is blocked on a question it could not ask (later-question cap ${laterCap}): ${build.value.question.question ?? JSON.stringify(build.value.question)}`);
     const branch = build.value.branch;
     const buildThread = build.thread;
     const branchProblem = yield* step("check-branch", { returns: Schema.NullOr(Schema.String) }, Effect.sync(() => checkBranch(project, branch, setup.baseRef)));
