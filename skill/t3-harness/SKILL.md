@@ -9,9 +9,10 @@ The workflow is `~/.t3/workflows/harness.ts` (source and installer: the `t3-harn
 
 | What | Where |
 |---|---|
-| Model, effort and permission mode per step, stages on/off, loop limits | `~/.t3/harness/harnesses/<name>.json` (`full`, `quick`; `"inherits"` reuses another) |
+| Model, effort and permission mode per step (a model profile) | `~/.t3/harness/models/<name>.json` (`default`, `quick`, `v5`; `"inherits"` reuses another, roles merge per role) |
+| Model profile, stages on/off, loop limits | `~/.t3/harness/harnesses/<name>.json` (`full`, `quick`; `"models": "<profile>"`; `"inherits"` reuses another) |
 | Prompt per step (`{{placeholders}}`; `common.md` goes first) | `~/.t3/harness/prompts/<step>.md` |
-| Per project: harness choice and overrides | `<project>/.t3/harness.json`, e.g. `{ "harness": "quick", "roles": { "review": { "instanceId": "codex", "model": "gpt-6.2-sol", "options": [{ "id": "reasoningEffort", "value": "high" }] } } }` |
+| Per project: harness and profile choice, and overrides | `<project>/.t3/harness.json`, e.g. `{ "harness": "quick", "models": "v5", "roles": { "review": { "instanceId": "codex", "model": "gpt-6.2-sol", "options": [{ "id": "reasoningEffort", "value": "high" }] } } }` |
 | Per-project prompt | `<project>/.t3/harness/prompts/<step>.md` |
 | Run files (plans, mockups, findings, screenshots, test reports) | `<project>/.t3/harness/runs/<run id>/` (kept out of git through `.git/info/exclude`) |
 
@@ -42,7 +43,7 @@ Optional input: `"harness": "quick"` (else the project's `.t3/harness.json`, els
 
 ## Harness Console
 
-`t3-harness-console` starts a local page at `http://127.0.0.1:4317` and prints a link carrying its access token (open it once; a cookie keeps the session). The person uses it to answer questions with real multi-select, compare mockup options side by side, start runs, and edit harnesses and prompts. On a plan approval, **Review with inline comments** opens the plan and mockups in Plannotator; approving or sending feedback there answers the question (Approve, or Revise with the notes, which are also saved as `notes-<question>.md` in the run folder). The Console writes the same files listed above, so editing them by hand and using the Console are interchangeable.
+`t3-harness-console` starts a local page at `http://127.0.0.1:4317` and prints a link carrying its access token (open it once; a cookie keeps the session). The person uses it to answer questions with real multi-select, compare mockup options side by side, start runs (optionally with another model profile), see a harness's steps in order with each step's model and prompt (Workflow), and edit harnesses, model profiles (Models) and prompts. On macOS `install.sh` runs it as a login service; then `t3-harness-console` only prints the link. On a plan approval, **Review with inline comments** opens the plan and mockups in Plannotator; approving or sending feedback there answers the question (Approve, or Revise with the notes, which are also saved as `notes-<question>.md` in the run folder). The Console writes the same files listed above, so editing them by hand and using the Console are interchangeable.
 
 ## Changing harness.ts itself
 

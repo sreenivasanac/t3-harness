@@ -35,7 +35,7 @@ It is for people who already use T3 Code with more than one agent (Claude, Codex
 
 **Autopilot** is for runs while you are away: each question is answered with its recommended option and the plan is approved without asking. The pull-request question still waits for you. Switch it on per run or in a harness.
 
-Each step's model, reasoning effort and permission mode are settings, as are which stages run and how many rounds the loops get. A harness is a JSON file; `quick` inherits from `full` and switches most stages off. A project can pick its harness and override any part of it.
+Each step's model, reasoning effort and permission mode live in a model profile (`default`, `quick`, `v5`; a profile can inherit another and change a few steps). A harness is a JSON file that names its profile and says which stages run and how many rounds the loops get; `quick` inherits from `full` and switches most stages off. A project can pick its harness and profile and override any part of them, and one run can take another profile.
 
 **The Harness Console** (`console/`, plain Node and one HTML page, no dependencies):
 
@@ -43,8 +43,10 @@ Each step's model, reasoning effort and permission mode are settings, as are whi
 - **Mockup options** shown side by side in sandboxed frames.
 - **Plan and mockup review with inline comments**, through [Plannotator](https://github.com/backnotprop/plannotator): select lines of the plan, pin notes on a mockup, then Approve or Send feedback. The Console passes the result to the run.
 - **Runs:** the latest runs; open one to see each step's status, model and effort, permission mode, how long it took, and a link to its T3 Code thread. A live run refreshes every 5 seconds. Once a step's thread is gone, its model and mode come from the settings the run recorded when it started.
-- **New run:** project, task, harness, branch, and optionally an existing thread to explore in.
-- **Harnesses:** a table of steps with provider, model, effort and permission mode, read from T3's own model lists.
+- **New run:** project, task, harness, model profile (for this run only), branch, and optionally an existing thread to explore in.
+- **Workflow:** the run's steps in order for a harness (and optionally a project): which are on, each step's model, effort and permission mode, and its prompt, with a link to edit it.
+- **Harnesses:** which model profile a harness or a project uses, mockups in HTML or Paper, stages and loop limits.
+- **Models:** each model profile as a table of steps with provider, model, effort and permission mode, read from T3's own model lists. Saving writes only what differs from the parent profile.
 - **Prompts:** an editor for each step's prompt, shared or per project.
 
 Questions also appear in T3 Code's own "Needs you" list, on desktop and phone, so the Console is optional for answering.
@@ -56,7 +58,7 @@ Checked on macOS with T3 Code 0.1.13 and Plannotator 0.29.15:
 - Two full runs of the workflow (a `quick` one and a `full` one) on demo projects, including decision cards, a plan revision, a review that found a real bug and a test that found another.
 - The Console in Chromium at 1440 px and 390 px, light and dark: answering single and multi-select questions, picking a mockup option, starting a review, editing a harness and a prompt.
 - The Runs detail in Chromium (1440 px light, 390 px dark) on a live run: model, mode, time and thread links, refreshing in place.
-- `node --test console/test.mjs` covers answer formatting, harness diffs, validation, the file-access check, step durations and the mapping from step names to roles.
+- `node --test console/test.mjs` covers answer formatting, harness and profile diffs, validation, the file-access check, step durations, the mapping from step names to roles, and that the Workflow page's step order matches `workflow/harness.ts`.
 
 Not checked: Windows and Linux; T3 Code versions other than 0.1.13; the `auto-accept-edits` and `approval-required` permission modes in a full run.
 
@@ -82,13 +84,15 @@ A run finishes on the workflow version it started with, and T3 Code rejects a wo
 
 `t3-harness-console` prints a link with an access token. Open it once, in T3 Code's browser panel or any browser.
 
+On macOS, `install.sh` also installs the Console as a login service (`~/Library/LaunchAgents/com.pragnyalabs.t3-harness-console.plist`), so it keeps running through sleep, logout and crashes; its log is `~/.t3/harness/console.log`, without the token. With the service running, `t3-harness-console` prints the sign-in link and exits. `NO_LAUNCHD=1 ./install.sh` skips the service. A plan review open in Plannotator when the Console stops is reopened when it starts again, as long as its question is still open, and Plannotator offers back the draft comments it saved.
+
 To start a run without the Console:
 
 ```sh
 t3 workflow start harness --input '{"project":"/abs/path/to/project","task":"What to build"}' --key my-project-$(date +%s)
 ```
 
-The harness presets name models that exist on the author's machine (`claude-opus-5-5`, `gpt-6.2-astra` and others). Open **Harnesses** in the Console and pick the ones your T3 Code lists.
+The harness presets name models that exist on the author's machine (`claude-opus-5-5`, `gpt-6.2-astra` and others). Open **Models** in the Console and pick the ones your T3 Code lists.
 
 ## Preparing a project
 
@@ -119,6 +123,7 @@ T3 Code skips setup scripts for a worktree that an agent starts by itself below 
 ```
 workflow/harness.ts      the T3 Code workflow
 harness/harnesses/       full.json, quick.json
+harness/models/          model profiles: default.json, quick.json, v5.json
 harness/prompts/         one Markdown prompt per step; common.md is prepended to each
 harness/worktree-setup.sh  copies ignored files and installs dependencies in a new worktree
 console/server.mjs       the Console's server (Node, no dependencies)
@@ -135,6 +140,8 @@ Where things live once installed:
 | What | Where |
 |---|---|
 | Harness settings | `~/.t3/harness/harnesses/<name>.json` |
+| Model profiles | `~/.t3/harness/models/<name>.json` |
+| Plan reviews the Console reopens after a restart | `~/.t3/harness/console-reviews.json` |
 | Prompts | `~/.t3/harness/prompts/<step>.md` |
 | A project's own harness choice and overrides | `<project>/.t3/harness.json` |
 | A project's own prompts | `<project>/.t3/harness/prompts/<step>.md` |
