@@ -183,3 +183,46 @@ export function openLatest({ load, draw, fail, loading, isLive, alive, startPoll
     });
   };
 }
+
+// ---- model profiles ----
+// One step of an "inherits" chain, as workflow/harness.ts loadChain() does it: two-level merge, roles per role.
+export const mergeChain = (parent, own) => ({ ...merge(parent, own), roles: mergeRoles(parent?.roles, own?.roles) });
+
+// ---- workflow map ----
+// The steps of workflow/harness.ts in the order a run meets them, for the Workflow page.
+// stage: the stages key that turns the step off (null: always runs). role: whose model it uses (null: no agent).
+// kind: "agent", "ask" (a question for the owner) or "code". `match` is the call site in harness.ts; console/test.mjs
+// checks that each one is there and in this order, so a reordered workflow fails the tests instead of drifting.
+export const WORKFLOW_STEPS = [
+  { id: "preflight", label: "Preflight checks", kind: "code", stage: null, role: null, prompt: null, match: 'step("preflight"' },
+  { id: "explore", label: "Explore", kind: "agent", stage: null, role: "explore", prompt: "explore", match: 'must("explore"' },
+  { id: "clarify", label: "Clarifying questions", kind: "agent", stage: "clarify", role: "explore", prompt: "clarify", match: 'must("clarify"' },
+  { id: "plan", label: "Plan", kind: "agent", stage: null, role: "plan", prompt: "plan", match: 'must("plan-v1"' },
+  { id: "decide", label: "Owner decisions", kind: "ask", stage: "decisions", role: null, prompt: null, match: "askOne(`decide-v" },
+  { id: "plancheck", label: "Plan check", kind: "agent", stage: "planCheck", role: "planReview", prompt: "plancheck", match: "yield* checkPlan(" },
+  { id: "design", label: "Mockups (UI tasks)", kind: "agent", stage: "design", role: "design", prompt: "design", match: "must(`design-v" },
+  { id: "approve", label: "Plan approval", kind: "ask", stage: "planApproval", role: null, prompt: null, match: "ask(`approve-v" },
+  { id: "build", label: "Build", kind: "agent", stage: null, role: "build", prompt: "build", match: 'must("build"' },
+  { id: "review", label: "Cross-vendor review, fixed by the builder", kind: "agent", stage: null, role: "review", prompt: "review", match: "must(`review-" },
+  { id: "simplify", label: "Simplify", kind: "agent", stage: "simplify", role: "build", prompt: "simplify", match: 'maybe("simplify"' },
+  { id: "scope", label: "Out-of-scope fixes", kind: "agent", stage: null, role: "build", prompt: "fix", match: 'handleScope("scope"' },
+  { id: "coderabbit", label: "CodeRabbit", kind: "agent", stage: "coderabbit", role: "build", prompt: "coderabbit", match: 'maybe("coderabbit"' },
+  { id: "polish", label: "UI polish (UI tasks)", kind: "agent", stage: "polish", role: "polish", prompt: "polish", match: 'maybe("polish-1"' },
+  { id: "test", label: "Test, fixed by the builder", kind: "agent", stage: null, role: "test", prompt: "test", match: "must(`test-" },
+  { id: "verify", label: "CodeRabbit Verify (web)", kind: "agent", stage: "verify", role: "test", prompt: "verify", match: 'maybe("verify"' },
+  { id: "risk", label: "Risk score", kind: "agent", stage: "pr", role: "risk", prompt: "risk", match: 'maybe("risk"' },
+  { id: "learn", label: "Project memory", kind: "agent", stage: "memory", role: "memory", prompt: "learn", match: 'maybe("learn"' },
+  { id: "pr", label: "Pull request", kind: "agent", stage: "pr", role: "build", prompt: "pr", match: 'must("pr"' },
+  { id: "merge", label: "Merge", kind: "code", stage: "merge", role: null, prompt: null, match: 'step("merge"' },
+  { id: "deploy", label: "Deploy (web)", kind: "agent", stage: "deploy", role: "build", prompt: "deploy", match: 'maybe("deploy"' },
+];
+
+// The model a role runs with in an effective profile: its own, or its fallback's (workflow's roleOf/modeOf).
+export function roleIn(profile, r) {
+  const own = profile?.roles?.[r], fb = ROLE_FALLBACK[r];
+  return {
+    role: own ?? (fb ? profile?.roles?.[fb] : undefined) ?? null,
+    mode: profile?.runtimeModes?.[r] ?? (fb ? profile?.runtimeModes?.[fb] : undefined) ?? "auto",
+    from: own ? r : fb ?? r,
+  };
+}
