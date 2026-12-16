@@ -6,7 +6,7 @@ Implement the approved plan `{{plan_path}}`{{design_line}}. You are in your own 
 
 - First copy the untracked local config the app needs (`.env*` and similar files git ignores) from the main checkout `{{project}}` into this worktree.
 - Build in the plan's order, riskiest unknown first. Copy tokens and structure from the approved mockups or options; the design is decided.
-- Core logic named in the plan's test strategy is built test-first (the `tdd` skill). Make each new check fail once by breaking the code it covers, then restore it. A check whose expected value comes from the code under test, or from a mock, proves nothing.
+- Core logic named in the plan's test strategy is built test-first (the `tdd` skill). Make each new check fail once by breaking the code it covers, then restore it. Where a function has a rule that holds for every input (parse then print gives the input back, the output stays sorted, any string is handled without a crash), add a property-based test with the project's library, or fast-check / Hypothesis as a dev dependency. A check whose expected value comes from the code under test, or from a mock, proves nothing.
 - Keep the diff small: reuse what exists, add no dependency a few lines can replace, no speculative abstractions.
 - If the project memory lists suggested checks (under "Suggested checks" in `knowledge.md`) that are not built yet, build them in this branch and list them in your summary as out-of-scope fixes.
 - Run the checks, with the lint and type checks the project has. Start the app once and see the main flow work.
