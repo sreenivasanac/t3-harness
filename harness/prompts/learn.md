@@ -7,7 +7,7 @@ What happened in this run:
 {{results}}
 
 Files, each plain Markdown and at most about 150 lines:
-- `testing.md`: starts with a section "How to run it": how to start the app and reach each feature (a URL, a command, a seed login by name), written so a fresh agent with only this note gets there. Then the exact commands to install and test, test data and accounts by name, which checks are slow or flaky, what blocked testing and how it was solved. Fix this section wherever the tester said it was wrong.
+- `testing.md`: starts with a section "How to run it": how to start the app and reach each feature (a URL, a command, a seed login by name), written so a fresh agent with only this note gets there. Then the exact commands to install and test, test data and accounts by name, which checks are slow or flaky, what blocked testing and how it was solved. Fix this section wherever the tester said it was wrong. Include the command that builds and starts the production build.
 - `knowledge.md`: how the project is built, run and deployed; where things live; conventions the code follows; known traps. A section "Suggested checks" lists checks (a test, lint rule or hook) for mistakes that came back and that the fix step could not build here (it needed a new tool or a change outside the task); the next run builds them, so remove each one once it exists.
 - `preferences.md`: decisions the owner made that will come up again (style, scope, tools, what to ask about and what not to).
 
