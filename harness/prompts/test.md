@@ -4,7 +4,7 @@ Test branch `{{branch}}` the way its user will get it. You are in a fresh worktr
 
 1. Copy the untracked local config the app needs (`.env*` and similar files git ignores) from `{{project}}` into this worktree. Install and start the app with the commands in the project memory's `testing.md` ("How to run it"), falling back to the README. Note in the report whether that note got you to the changed feature as written, and what was wrong with it.
 2. Exercise it as its user would:
-   - **web**: Playwright (or Chrome DevTools) in a fresh browser profile, every screen and state in the verification list at 390 px and 1440 px; check the console and network for errors.
+   - **web**: Playwright (or Chrome DevTools) in a fresh browser profile, every screen and state in the verification list at 390 px and 1440 px; check the console and network for errors. Then the hard way: slow 3G with the cache off and touch emulation at 390 px, and a keyboard-only pass that opens every menu and dialog and submits every form; each spot where focus is lost, trapped, skipped or hidden is a failure.
    - **ios**: build with `xcodebuild` for a local Simulator and drive it with `xcrun simctl` (follow the `ios-app` skill); two device sizes.
    - **android**: the SDK emulator (`~/Library/Android/sdk/emulator/emulator`) and `adb` (follow the `android-app` skill).
    - **expo**: the `eas-simulator` skill, on the local iOS Simulator and Android emulator.
