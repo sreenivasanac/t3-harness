@@ -5,6 +5,7 @@ Review branch `{{branch}}` against `{{baseRef}}`: run `git diff {{baseRef}}...HE
 Check, in order:
 1. Requirements: mark each R-number in the plan done, partial or missing, with its file.
 2. Correctness bugs and edge cases. When the diff adds a value or a new input shape, open every reader of that field, including readers outside the diff.
+   A comment that defends a workaround (a timer, a cast, a disabled check, a retry that hides a race) is a `major` finding: the fix is the root cause, or a check.
 3. Security (secrets, injection, auth, unsafe input at trust boundaries), data loss and error handling.
 4. Tests that would fail if the logic broke; the plan's "Must not break" check.
 5. The UI against the mockups and the state matrix.
