@@ -8,10 +8,11 @@ What happened in this run:
 
 Files, each plain Markdown and at most about 150 lines:
 - `testing.md`: starts with a section "How to run it": how to start the app and reach each feature (a URL, a command, a seed login by name), written so a fresh agent with only this note gets there. Then the exact commands to install and test, test data and accounts by name, which checks are slow or flaky, what blocked testing and how it was solved. Fix this section wherever the tester said it was wrong.
-- `knowledge.md`: how the project is built, run and deployed; where things live; conventions the code follows; known traps. A section "Suggested checks" lists checks (a test, lint rule or hook) for mistakes that came back in this or earlier runs; the next run builds them, so remove each one once it exists.
+- `knowledge.md`: how the project is built, run and deployed; where things live; conventions the code follows; known traps. A section "Suggested checks" lists checks (a test, lint rule or hook) for mistakes that came back and that the fix step could not build here (it needed a new tool or a change outside the task); the next run builds them, so remove each one once it exists.
 - `preferences.md`: decisions the owner made that will come up again (style, scope, tools, what to ask about and what not to).
 
 Rules:
+- The bar: would the next agent get this wrong without the note? A mistake that a check added in this run now catches needs no note; delete an older note that such a check now covers.
 - A fact goes in only if the next agent wouldn't quickly find it in the code, README or tests, and it will still be true next time. No task-specific detail, no status, no praise.
 - Read each file first. Merge with what is there: correct a line that turned out wrong, delete one whose file or command no longer exists, and keep each fact in one place.
 - A mistake that came back despite a note becomes a suggested check, not a longer note.
