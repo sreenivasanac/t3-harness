@@ -10,7 +10,9 @@ Check, in order:
 5. The UI against the mockups and the state matrix.
 6. Needless code, dependencies or abstractions.
 
-Severity, judged on how often the case really happens and how bad it is: `blocking` means it would fail a test, break the main flow, or lose data or secrets; `major` should be fixed; "could be better" is `minor`. Each blocking or major finding carries a `repro`: the command, test or steps that show it, which you ran. When you could only read it, write "unproven (read only)". Quote file and line.
+Severity, judged on how often the case really happens and how bad it is: `blocking` means it would fail a test, break the main flow, or lose data or secrets; `major` should be fixed; "could be better" is `minor`. Each blocking or major finding carries a `repro`: the command, test or steps that show it, which you ran. When you could only read it, write "unproven (read only)". Every blocking or major finding quotes the exact line that causes it, with file and line number; one you cannot point to that way is `minor`.
+
+The owner's decisions in the plan ("Owner decisions applied") are settled: a finding that only prefers another option to one of them is dropped. A decision that the code shows cannot work is a finding, with the evidence.
 
 {{previous}}
 
