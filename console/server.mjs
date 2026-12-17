@@ -13,7 +13,7 @@ import { basename, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import {
-  ROLES, OPTIONAL_ROLES, ROLE_FALLBACK, RUNTIME_MODES, STAGES, LIMITS, PROMPTS, DESIGN_IN, WORKFLOW_STEPS,
+  ROLES, OPTIONAL_ROLES, ROLE_FALLBACK, RUNTIME_MODES, STAGES, NEW_STAGES, LIMITS, PROMPTS, DESIGN_IN, WORKFLOW_STEPS,
   merge, diff, validateConfig, validateProfile, validName, fromPlannotator, parseGateOutput, isInside, clip,
   EFFORT_OPTION, stepRole, effortOf, mergeChain, mergeRoles, roleIn,
 } from "./public/shared.mjs";
@@ -399,7 +399,7 @@ async function body(req) {
 const routes = {
   "GET /api/state": async () => ({
     projects: await listProjects(), providers: listProviders(), harnesses: harnessNames(), profiles: profileNames(),
-    constants: { ROLES, OPTIONAL_ROLES, ROLE_FALLBACK, RUNTIME_MODES, STAGES, LIMITS, PROMPTS, DESIGN_IN, WORKFLOW_STEPS, DEFAULT_PROFILE },
+    constants: { ROLES, OPTIONAL_ROLES, ROLE_FALLBACK, RUNTIME_MODES, STAGES, NEW_STAGES, LIMITS, PROMPTS, DESIGN_IN, WORKFLOW_STEPS, DEFAULT_PROFILE },
   }),
   "GET /api/inbox": async () => ({ questions: await inbox() }),
   "POST /api/answer": async (_q, b) => ({ sent: await answer(b.runId, b.name, b.value) }),
@@ -492,7 +492,7 @@ const routes = {
     return {
       harness, models, project, designIn: cfg.designIn ?? "html", autopilot: !!cfg.autopilot,
       steps: WORKFLOW_STEPS.map(({ match: _m, ...s }) => {
-        const on = !s.stage || (!!cfg.stages?.[s.stage] && !(s.id === "deploy" && cfg.deploy === false));
+        const on = !s.stage || ((cfg.stages?.[s.stage] ?? NEW_STAGES.includes(s.stage)) && !(s.id === "deploy" && cfg.deploy === false));
         const r = s.role ? roleIn(effective, s.role) : null;
         const p = s.prompt ? prompts.get(s.prompt) : null;
         return {

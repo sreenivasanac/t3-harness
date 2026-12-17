@@ -306,6 +306,9 @@ async function viewHarness() {
     cfg.runtimeModes ??= {}; cfg.stages ??= {}; cfg.limits ??= {};
     cfg.limits.testQuestions ??= 2;
     cfg.limits.laterQuestions ??= 3;
+    cfg.limits.planCheckers ??= 1;
+    // Stages added in v8 are on unless a file turns them off, as the workflow reads them.
+    for (const st of C.NEW_STAGES) cfg.stages[st] ??= true;
   };
   const draw = () => {
     const saveAs = h("input", { type: "text", placeholder: "new-harness-name", "aria-label": "New harness name" });
@@ -435,9 +438,9 @@ async function viewModels() {
   };
   await load();
 }
-const ROLE_LABELS = { planReview: "plan check", memory: "project memory" };
-const STAGE_LABELS = { clarify: "Clarifying questions", decisions: "Owner decisions", planCheck: "Plan check by a second model", memory: "Project memory", planApproval: "Plan approval", design: "Mockups", simplify: "Simplify pass", coderabbit: "CodeRabbit review", polish: "UI polish", verify: "CodeRabbit Verify", pr: "Pull request", merge: "Merge", deploy: "Deploy" };
-const LIMIT_LABELS = { planVersions: "Plan versions", reviewRounds: "Review rounds", testRounds: "Test rounds", testQuestions: "Tester's questions", laterQuestions: "Builder's questions" };
+const ROLE_LABELS = { planReview: "plan check", planReview2: "second plan check", memory: "project memory" };
+const STAGE_LABELS = { triage: "Triage (pick the preset)", build: "Build (off: the plan is the deliverable)", clarify: "Clarifying questions", decisions: "Owner decisions", planCheck: "Plan check by a second model", memory: "Project memory", planApproval: "Plan approval", design: "Mockups", simplify: "Simplify pass", coderabbit: "CodeRabbit review", polish: "UI polish", verify: "CodeRabbit Verify", pr: "Pull request", merge: "Merge", deploy: "Deploy" };
+const LIMIT_LABELS = { planVersions: "Plan versions", reviewRounds: "Review rounds", testRounds: "Test rounds", testQuestions: "Tester's questions", laterQuestions: "Builder's questions", planCheckers: "Plan checkers" };
 const DESIGN_IN_LABELS = { html: "HTML", paper: "Paper" };
 
 // ---- Prompts ----

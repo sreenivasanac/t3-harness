@@ -17,4 +17,4 @@ Check, against the task, the owner's answers above and the code itself:
 
 Report only what you verified; zero findings is a valid result. The owner's answers are settled: a finding that only prefers another option to one is dropped, unless you show it cannot work. Each blocking or major finding quotes the plan line it is about. Severity: `blocking` (the plan would build the wrong thing or cannot work), `major` (should change before building), `minor` (worth a line). For each finding give the plan section, the problem with your evidence (file and line), and the change you suggest.
 
-Write the findings to `{{artifacts}}/plancheck-v{{version}}.json`. Return `verdict` ("ok" when nothing blocking or major, else "revise") and the findings.
+Write the findings to `{{artifacts}}/plancheck-v{{version}}{{checker}}.json`. Return `verdict` ("ok" when nothing blocking or major, else "revise") and the findings.
