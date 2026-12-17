@@ -21,6 +21,7 @@ It is for people who already use T3 Code with more than one agent (Claude, Codex
 
 **The workflow** (`workflow/harness.ts`, a T3 Code workflow):
 
+0. **Triage.** A cheap model (Haiku) reads the task and the project's notes, sorts it as a new app, a change to a live app, a redesign, a library or algorithm design, a setup or tool evaluation, or a small fix, and picks the preset and steps it needs. One card shows the pick ("Running quick: explore, plan, build, ... Change?"); autopilot accepts it. It takes under a minute and is skipped when the run or the project names a harness.
 1. **Explore** the project, read-only.
 2. **Ask clarifying questions** where the task is ambiguous: product, design or technical. Each has options, a recommended one, and room for your own answer.
 3. **Plan.** A written technical plan with versions checked against the registry, a UI state matrix, test strategy, running cost and risks. A model from another vendor checks it against your request and the code, and the planner fixes what it finds, before you see it. Choices that are yours come back as decision cards.
@@ -37,7 +38,7 @@ It is for people who already use T3 Code with more than one agent (Claude, Codex
 
 **Autopilot** is for runs while you are away: each question is answered with its recommended option and the plan is approved without asking. The pull-request question still waits for you. Switch it on per run or in a harness.
 
-Each step's model, reasoning effort and permission mode live in a model profile (`default`, `quick`, `v5`; a profile can inherit another and change a few steps). A harness is a JSON file that names its profile and says which stages run and how many rounds the loops get; `quick` inherits from `full` and switches most stages off. A project can pick its harness and profile and override any part of them, and one run can take another profile.
+Each step's model, reasoning effort and permission mode live in a model profile (`default`, `quick`, `v5`; a profile can inherit another and change a few steps). A harness is a JSON file that names its profile and says which stages run and how many rounds the loops get; `quick` inherits from `full` and switches most stages off. `design-doc` stops after the plan: two models from other vendors check it (one when both checkers run on the same provider account, none when the planner rates the plan low-risk), and you review it in Plannotator until you approve. `setup` evaluates, applies and commits on a local branch, with no review, test, CodeRabbit or pull request. A project can pick its harness and profile and override any part of them, and one run can take another profile.
 
 **The Harness Console** (`console/`, plain Node and one HTML page, no dependencies):
 
@@ -124,7 +125,7 @@ T3 Code skips setup scripts for a worktree that an agent starts by itself below 
 
 ```
 workflow/harness.ts      the T3 Code workflow
-harness/harnesses/       full.json, quick.json
+harness/harnesses/       full.json, quick.json, design-doc.json, setup.json
 harness/models/          model profiles: default.json, quick.json, v5.json
 harness/prompts/         one Markdown prompt per step; common.md is prepended to each
 harness/worktree-setup.sh  copies ignored files and installs dependencies in a new worktree

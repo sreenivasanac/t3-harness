@@ -3,11 +3,13 @@
   "models": "default",
   "designIn": "html",
   "stages": {
+    "triage": true,
     "clarify": true,
     "decisions": true,
     "planCheck": true,
     "planApproval": true,
     "design": true,
+    "build": true,
     "simplify": true,
     "coderabbit": true,
     "polish": true,
@@ -22,7 +24,8 @@
     "reviewRounds": 3,
     "testRounds": 2,
     "testQuestions": 2,
-    "laterQuestions": 3
+    "laterQuestions": 3,
+    "planCheckers": 1
   },
   "autopilot": false
 }

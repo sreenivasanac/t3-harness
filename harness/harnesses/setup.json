@@ -1,0 +1,23 @@
+{
+  "description": "Setup and tool evaluation: explore, clarifying questions, an evaluation plan with options to pick, apply, commit on a local branch. No review, test, CodeRabbit or PR.",
+  "inherits": "full",
+  "models": "quick",
+  "buildNotes": "This is a setup task: apply the chosen tool or setting where it lives (a CLI install, the owner's home folder, ~/.agents, ~/.claude), not only in this worktree; that overrides \"everything outside this worktree stays as it is\". Commit what belongs in this repository. List every change you made outside it, with its path, in your summary.",
+  "stages": {
+    "planCheck": false,
+    "planApproval": false,
+    "design": false,
+    "simplify": false,
+    "coderabbit": false,
+    "polish": false,
+    "verify": false,
+    "pr": false,
+    "merge": false,
+    "deploy": false
+  },
+  "limits": {
+    "planVersions": 1,
+    "reviewRounds": 0,
+    "testRounds": 0
+  }
+}

@@ -152,7 +152,8 @@ test("step names map to the roles the workflow used", () => {
   const cases = {
     explore: ["explore"], clarify: ["explore"],
     "plan-v1": ["plan"], "plan-v2": ["plan"], "plan-v1-checked": ["plan"], "plan-v1-decided-2": ["plan"],
-    "plancheck-v1": ["planReview", "review"], "design-v1": ["design"],
+    "plancheck-v1": ["planReview", "review"], "plancheck-v2-b": ["planReview2", "risk", "review"], "design-v1": ["design"],
+    triage: ["triage", "explore"],
     build: ["build"], "fix-review-1": ["build"], "fix-test-2": ["build"], "fix-scope": ["build"],
     simplify: ["build"], coderabbit: ["build"], pr: ["build"],
     "review-1": ["review"], risk: ["risk", "review"], "test-1": ["test"], "test-1-answered-1": ["test"],
@@ -160,7 +161,7 @@ test("step names map to the roles the workflow used", () => {
     verify: ["test"], "verify-setup": ["test"], deploy: ["build"], "build-answered-1": ["build"],
   };
   for (const [name, roles] of Object.entries(cases)) assert.deepEqual(stepRole(name), roles, name);
-  for (const name of ["setup", "preflight", "approve-v1", "merge", "something-new", ""]) assert.equal(stepRole(name), null, name);
+  for (const name of ["setup", "setup-quick", "triage-pick", "preflight", "approve-v1", "merge", "something-new", ""]) assert.equal(stepRole(name), null, name);
 });
 
 test("effort comes from the role's options", () => {

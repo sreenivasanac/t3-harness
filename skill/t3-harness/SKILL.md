@@ -26,6 +26,8 @@ The project must be a T3 project (`t3 project add <path>` if not). Use an absolu
 t3 workflow start harness --input '{"project":"/abs/path","task":"<what to build>"}' --key <project>-<short-slug>-<yyyymmdd-hhmm>
 ```
 
+Without a `harness` in the input or the project's `.t3/harness.json`, the run starts with **triage**: a cheap model picks a preset (`full`, `quick`, `design-doc` for a written design with no build, `setup` for tool setup with no PR) and the stages to drop, and shows one card, `triage-pick` ("Run <preset>", another preset, or Stop). `"stages": { "triage": false }` in a harness turns it off.
+
 Optional input: `"harness": "quick"` (else the project's `.t3/harness.json`, else `full`), `"baseRef": "main"` (else the project's current branch) and `"thread": "<thread id>"` to explore inside an existing thread (ids from `t3 thread list --project <path> --json`). From inside a T3 thread, the T3 tools can start and manage runs too (needs Full access).
 
 ## Follow and answer

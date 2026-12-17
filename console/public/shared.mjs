@@ -2,15 +2,19 @@
 // so the browser loads this same file and `node --test console/test.mjs` covers it.
 
 // Roles live in model profiles (~/.t3/harness/models/<name>.json), apart from the harness settings.
-export const ROLES = ["explore", "plan", "planReview", "design", "build", "review", "review2", "polish", "test", "risk", "memory"];
+export const ROLES = ["triage", "explore", "plan", "planReview", "planReview2", "design", "build", "review", "review2", "polish", "test", "risk", "memory"];
 // A profile may leave these out: the workflow then uses the fallback role's model (same as workflow/harness.ts).
-export const ROLE_FALLBACK = { planReview: "review", polish: "review", risk: "review", review2: "risk", memory: "explore" };
+export const ROLE_FALLBACK = { planReview: "review", polish: "review", risk: "review", review2: "risk", memory: "explore", planReview2: "risk", triage: "explore" };
 export const OPTIONAL_ROLES = Object.keys(ROLE_FALLBACK);
 export const RUNTIME_MODES = ["auto", "auto-accept-edits", "approval-required", "full-access"];
-export const STAGES = ["clarify", "decisions", "planCheck", "planApproval", "design", "simplify", "coderabbit", "polish", "verify", "memory", "pr", "merge", "deploy"];
-export const LIMITS = ["planVersions", "reviewRounds", "testRounds", "testQuestions", "laterQuestions"];
+export const STAGES = ["triage", "clarify", "decisions", "planCheck", "planApproval", "design", "build", "simplify", "coderabbit", "polish", "verify", "memory", "pr", "merge", "deploy"];
+// planCheckers and laterQuestions may be left out (the workflow then uses 1 and 3).
+// Stages added in v8: a harness file written before them leaves them out, and the workflow reads that as on.
+export const NEW_STAGES = ["triage", "build"];
+export const LIMITS = ["planVersions", "reviewRounds", "testRounds", "testQuestions", "laterQuestions", "planCheckers"];
+const OPTIONAL_LIMITS = ["laterQuestions", "planCheckers"];
 export const DESIGN_IN = ["html", "paper"];
-export const PROMPTS = ["common", "explore", "clarify", "plan", "plancheck", "design", "build", "review", "fix", "simplify", "polish", "test", "verify", "coderabbit", "risk", "pr", "deploy", "learn"];
+export const PROMPTS = ["common", "triage", "explore", "clarify", "plan", "plancheck", "design", "build", "review", "fix", "simplify", "polish", "test", "verify", "coderabbit", "risk", "pr", "deploy", "learn"];
 // T3 caps nothing we know of, but a huge reason is unreadable on a question card; the full text is saved beside the plan.
 export const MAX_REASON = 20000;
 
@@ -69,7 +73,7 @@ export function validateConfig(cfg) {
   if (cfg.deploy !== undefined && typeof cfg.deploy !== "boolean") return "deploy must be on or off";
   for (const l of LIMITS) {
     const n = cfg.limits?.[l];
-    if (n === undefined && l === "laterQuestions") continue;
+    if (n === undefined && OPTIONAL_LIMITS.includes(l)) continue;
     if (!Number.isInteger(n) || n < 0 || n > 20) return `limit "${l}" must be a whole number from 0 to 20`;
   }
   return null;
@@ -133,7 +137,9 @@ export const EFFORT_OPTION = /effort/i;
 // The first role also names the permission mode. Null for a step name the workflow does not produce.
 export function stepRole(name) {
   const n = String(name ?? "");
+  if (n === "triage") return ["triage", "explore"];
   if (n === "explore" || n === "clarify") return ["explore"];
+  if (/^plancheck-v\d+-b$/.test(n)) return ["planReview2", "risk", "review"]; // third vendor on design docs
   if (/^plancheck-v\d/.test(n)) return ["planReview", "review"]; // before plan-v: both start with "plan"
   if (/^plan-v\d/.test(n)) return ["plan"];
   if (/^design-v\d/.test(n)) return ["design"];
@@ -195,6 +201,7 @@ export const mergeChain = (parent, own) => ({ ...merge(parent, own), roles: merg
 // kind: "agent", "ask" (a question for the owner) or "code". `match` is the call site in harness.ts; console/test.mjs
 // checks that each one is there and in this order, so a reordered workflow fails the tests instead of drifting.
 export const WORKFLOW_STEPS = [
+  { id: "triage", label: "Triage: pick the preset", kind: "agent", stage: "triage", role: "triage", prompt: "triage", match: 'maybe("triage"' },
   { id: "preflight", label: "Preflight checks", kind: "code", stage: null, role: null, prompt: null, match: 'step("preflight"' },
   { id: "explore", label: "Explore", kind: "agent", stage: null, role: "explore", prompt: "explore", match: 'must("explore"' },
   { id: "clarify", label: "Clarifying questions", kind: "agent", stage: "clarify", role: "explore", prompt: "clarify", match: 'must("clarify"' },
@@ -203,7 +210,7 @@ export const WORKFLOW_STEPS = [
   { id: "plancheck", label: "Plan check", kind: "agent", stage: "planCheck", role: "planReview", prompt: "plancheck", match: "yield* checkPlan(" },
   { id: "design", label: "Mockups (UI tasks)", kind: "agent", stage: "design", role: "design", prompt: "design", match: "must(`design-v" },
   { id: "approve", label: "Plan approval", kind: "ask", stage: "planApproval", role: null, prompt: null, match: "ask(`approve-v" },
-  { id: "build", label: "Build", kind: "agent", stage: null, role: "build", prompt: "build", match: 'must("build"' },
+  { id: "build", label: "Build", kind: "agent", stage: "build", role: "build", prompt: "build", match: 'must("build"' },
   { id: "review", label: "Cross-vendor review, fixed by the builder", kind: "agent", stage: null, role: "review", prompt: "review", match: "reviewer(`review-" },
   { id: "simplify", label: "Simplify", kind: "agent", stage: "simplify", role: "build", prompt: "simplify", match: 'maybe("simplify"' },
   { id: "scope", label: "Out-of-scope fixes", kind: "agent", stage: null, role: "build", prompt: "fix", match: 'handleScope("scope"' },

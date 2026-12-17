@@ -1,0 +1,19 @@
+{
+  "description": "Design docs (a library, API, algorithm or architecture): explore, clarifying questions, plan, decisions, plan checked by two more vendors, Plannotator review loop. No build, PR or deploy.",
+  "inherits": "full",
+  "stages": {
+    "design": false,
+    "build": false,
+    "simplify": false,
+    "coderabbit": false,
+    "polish": false,
+    "verify": false,
+    "memory": false,
+    "pr": false,
+    "merge": false,
+    "deploy": false
+  },
+  "limits": {
+    "planCheckers": 2
+  }
+}
