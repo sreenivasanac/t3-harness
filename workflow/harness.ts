@@ -604,6 +604,8 @@ workflow(
         ]);
         if (said?.choice === "Stop") return yield* stop("stopped at triage");
         if (said && known.includes(said.choice)) { routed = yield* routeTo(said.choice); skip = []; }
+        // Back to the first preset after triage wrote another's config.json: write it again, so the Console's record matches.
+        if (routed === setup && picked !== setup.harness) routed = yield* step("setup-restore", { returns: Setup }, Effect.sync(() => setupRun(payload, run.id, setup.harness)));
         setup = routed;
         cfg = JSON.parse(setup.config);
         for (const s of skip) cfg.stages[s] = false;

@@ -491,8 +491,10 @@ const routes = {
     const prompts = new Map(readPrompts(project).map((p) => [p.name, p]));
     return {
       harness, models, project, designIn: cfg.designIn ?? "html", autopilot: !!cfg.autopilot,
-      steps: WORKFLOW_STEPS.map(({ match: _m, ...s }) => {
-        const on = !s.stage || ((cfg.stages?.[s.stage] ?? NEW_STAGES.includes(s.stage)) && !(s.id === "deploy" && cfg.deploy === false));
+      steps: WORKFLOW_STEPS.map(({ match: _m, ...s }, i) => {
+        // With build off (design-doc) the run ends after approval, so every later step is off too.
+        const afterBuild = cfg.stages?.build === false && i > WORKFLOW_STEPS.findIndex((x) => x.id === "build");
+        const on = !afterBuild && (!s.stage || ((cfg.stages?.[s.stage] ?? NEW_STAGES.includes(s.stage)) && !(s.id === "deploy" && cfg.deploy === false)));
         const r = s.role ? roleIn(effective, s.role) : null;
         const p = s.prompt ? prompts.get(s.prompt) : null;
         return {
