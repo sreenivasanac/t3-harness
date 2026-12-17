@@ -879,9 +879,9 @@ workflow(
     const branch = build.value.branch;
     const buildThread = build.thread;
     const branchProblem = yield* step("check-branch", { returns: Schema.NullOr(Schema.String) }, Effect.sync(() => checkBranch(project, branch, setup.baseRef)));
-    // A run with nothing after the build that reads the branch (setup: no review, test or PR) may leave it empty,
-    // when the whole change lived outside the repository.
-    const branchRead = stages.pr || cfg.limits.reviewRounds > 0 || cfg.limits.testRounds > 0;
+    // A run with nothing after the build that reads the branch (setup: no review, polish, test, Verify or PR) may
+    // leave it empty, when the whole change lived outside the repository.
+    const branchRead = stages.pr || stages.polish || stages.verify || cfg.limits.reviewRounds > 0 || cfg.limits.testRounds > 0;
     if (branchProblem && branchRead) return yield* stop(`build: ${branchProblem}`);
     if (branchProblem) notRun.push(`commit: ${branchProblem}`);
     const fix = (name, label, findings) =>

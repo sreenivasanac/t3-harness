@@ -264,8 +264,9 @@ async function viewNew() {
       const p = await api("GET", `/api/project?path=${encodeURIComponent(project)}`);
       const follow = await api("GET", `/api/followups?project=${encodeURIComponent(project)}`);
       if (mine !== loads) return;
-      // Empty sends no harness, so the run starts with triage; a project that names a harness starts on it.
-      fill(harness, ...options([["", "Pick by task (triage)"], ...app.harnesses.map((n) => [n, n])], p.named ? p.harness : ""));
+      // Empty sends no harness, so the run starts with triage. A project that names a harness always runs on a
+      // named one (the workflow skips triage there), so it gets no triage option.
+      fill(harness, ...options([...(p.named ? [] : [["", "Pick by task (triage)"]]), ...app.harnesses.map((n) => [n, n])], p.named ? p.harness : ""));
       fill(branch, ...options(p.branches.map((b) => [b, b === p.current ? `${b} (checked out)` : b]), p.current));
       fill(thread, ...options([["", "A new thread"], ...p.threads.map((t) => [t.id, t.title])], ""));
       // Empty means "whatever the project or harness names"; a pick here applies to this run only.
