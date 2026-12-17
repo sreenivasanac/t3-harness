@@ -174,7 +174,8 @@ async function projectPath(input) {
 function projectConfig(project) {
   const local = readJson(projectFile(project));
   const { harness = "full", ...overrides } = local;
-  return { harness, overrides, effective: merge(loadHarness(harness), overrides) };
+  // named: the project file names a harness, so a run skips triage; otherwise New run offers triage first.
+  return { harness, named: !!local.harness, overrides, effective: merge(loadHarness(harness), overrides) };
 }
 
 // ---- follow-ups ----

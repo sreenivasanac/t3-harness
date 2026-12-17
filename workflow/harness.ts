@@ -49,6 +49,8 @@ const DEFAULT_PROFILE = "default";
 const TASK_TYPES = ["new-app", "live-app-change", "redesign", "library-design", "setup", "small-fix"];
 // Project notes triage reads, cut to this many characters so the cheap model answers in under a minute.
 const TRIAGE_NOTES_MAX = 8000;
+// Stages triage may never drop: only a preset, a project file or the owner turns these off.
+const PROTECTED_STAGES = ["coderabbit", "pr", "merge"];
 // Most out-of-scope findings handled in one run, and the default caps on questions after planning.
 const MAX_SCOPE_ITEMS = 6;
 const DEFAULT_TEST_QUESTIONS = 2;
@@ -156,8 +158,10 @@ function setupRun(payload, runId, routed) {
     prompts[p] = readFileSync(file, "utf8");
   }
   // The presets on this machine with their descriptions, and the project's notes, for triage.
-  const presets = readdirSync(join(HARNESS_HOME, "harnesses")).filter((f) => /^[a-z0-9][a-z0-9-]*\.json$/.test(f))
-    .map((f) => ({ name: f.slice(0, -5), description: String(readJson(join(HARNESS_HOME, "harnesses", f)).description ?? "") }));
+  // A preset file that does not parse is left off the list, so it cannot break a run that does not use it.
+  const presets = readdirSync(join(HARNESS_HOME, "harnesses")).filter((f) => /^[a-z0-9][a-z0-9-]*\.json$/.test(f)).flatMap((f) => {
+    try { return [{ name: f.slice(0, -5), description: String(readJson(join(HARNESS_HOME, "harnesses", f)).description ?? "") }]; } catch { return []; }
+  });
   const notes = readdirSync(memory).filter((f) => f.endsWith(".md")).sort()
     .map((f) => `### ${f}\n${readFileSync(join(memory, f), "utf8")}`).join("\n\n").slice(0, TRIAGE_NOTES_MAX);
   return {
@@ -595,7 +599,7 @@ workflow(
         const picked = known.includes(t.value.preset) ? t.value.preset : setup.harness;
         const routeTo = (name) => (name === setup.harness ? Effect.succeed(setup) : step(`setup-${name}`, { returns: Setup }, Effect.sync(() => setupRun(payload, run.id, name))));
         let routed = yield* routeTo(picked);
-        let skip = t.value.skip.filter((s) => s in JSON.parse(routed.config).stages);
+        let skip = t.value.skip.filter((s) => s in JSON.parse(routed.config).stages && !PROTECTED_STAGES.includes(s));
         const steps = stepsOf(JSON.parse(routed.config), skip);
         const said = yield* choose("triage-pick", "triage", `Running ${picked}: ${steps}. Change?`, { taskType: t.value.taskType, why: t.value.why, preset: picked, skip }, [
           { value: `Run ${picked}`, description: `Recommended. ${t.value.taskType}: ${t.value.why}`, recommended: true },
@@ -854,7 +858,8 @@ workflow(
     // 3. Build in its own worktree; later fix rounds continue this same thread and worktree.
     let build = yield* must("build", {
       ...newThread("build"),
-      brief: brief("build", { ...planVars, build_notes: buildNotes ? `The owner approved the plan with these notes; follow them:\n${buildNotes}` : "" }),
+      // cfg.buildNotes: a preset's standing note for the builder (setup: changes outside the repository are the task).
+      brief: brief("build", { ...planVars, build_notes: [cfg.buildNotes, buildNotes && `The owner approved the plan with these notes; follow them:\n${buildNotes}`].filter(Boolean).join("\n\n") }),
       workspace: { type: "worktree", baseRef: setup.baseRef },
       returns: BuildOut,
       timeout: "6 hours",
@@ -874,7 +879,11 @@ workflow(
     const branch = build.value.branch;
     const buildThread = build.thread;
     const branchProblem = yield* step("check-branch", { returns: Schema.NullOr(Schema.String) }, Effect.sync(() => checkBranch(project, branch, setup.baseRef)));
-    if (branchProblem) return yield* stop(`build: ${branchProblem}`);
+    // A run with nothing after the build that reads the branch (setup: no review, test or PR) may leave it empty,
+    // when the whole change lived outside the repository.
+    const branchRead = stages.pr || cfg.limits.reviewRounds > 0 || cfg.limits.testRounds > 0;
+    if (branchProblem && branchRead) return yield* stop(`build: ${branchProblem}`);
+    if (branchProblem) notRun.push(`commit: ${branchProblem}`);
     const fix = (name, label, findings) =>
       must(name, { thread: buildThread, brief: brief("fix", { label, findings }), returns: Summary, timeout: "3 hours" });
     const unchecked = []; // fixes made in the last round of a loop, which nothing checked again
