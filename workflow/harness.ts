@@ -849,7 +849,7 @@ workflow(
       design_line: design
         ? ` and the approved ${plan.value.uiExists ? "options" : "mockups"} in \`${design.value.indexPath}\`` +
           (design.value.branch ? ` (built as real components on branch \`${design.value.branch}\`: start from the picked option's code there)` : "") +
-          (design.value.paperFileId ? ` (drawn in Paper, file \`${design.value.paperFileId}\`: read the picked frames and the owner's comments there, as the build steps say)` : "") +
+          (design.value.paperFileId ? ` (drawn in Paper, file \`${design.value.paperFileId}\`, frames listed in \`${design.value.designPlanPath}\`: read the picked frames and the owner's comments there, as the build steps say)` : "") +
           (variantPicks ? `. Where a screen has several options, build the one the owner picked:\n${variantPicks}\n` : "")
         : "",
     };
