@@ -1,4 +1,4 @@
-// Multi-model coding harness (v9), modelled on the Vorflux flow:
+// Multi-model coding harness (v10), modelled on the Vorflux flow:
 //   triage (picks the preset) -> preflight -> explore -> clarifying questions -> plan -> decisions -> plan check -> mockups or options -> approval
 //   -> build (worktree) -> cross-vendor review/fix loop -> simplify -> out-of-scope fixes -> CodeRabbit -> UI polish
 //   -> test/fix loop -> CodeRabbit Verify -> PR description with a risk score -> project memory -> PR -> merge -> deploy
@@ -178,10 +178,28 @@ function preflight(project, cfg) {
   const missing = [];
   if (!ok("git rev-parse --verify HEAD", project)) stopNow.push("the repository has no commit yet: commit once, then start the run again");
   if (!ok("git symbolic-ref -q HEAD", project) && !cfg.baseRef) stopNow.push("the checkout is on a detached HEAD: check out a branch, or pass baseRef");
+  const unregistered = registerProject(project);
+  if (unregistered) stopNow.push(unregistered);
   if (cfg.stages.coderabbit && !ok("coderabbit auth status")) missing.push({ what: "CodeRabbit is not signed in (`coderabbit auth login`)", stages: ["coderabbit", "verify"] });
   if (cfg.stages.pr && !ok("gh auth status")) missing.push({ what: "the GitHub CLI is not signed in (`gh auth login`)", stages: ["pr", "merge", "deploy"] });
   if (cfg.stages.pr && !sh("git remote", project)) missing.push({ what: "the repository has no git remote", stages: ["pr", "merge", "deploy"] });
   return { stopNow, missing };
+}
+
+// Agent steps run inside a T3 project, so a folder T3 does not know fails at explore. Adds it as a project
+// (a folder already added is left as it is); returns why that failed, or null. Without the t3 command the
+// check is skipped.
+function registerProject(project) {
+  if (!ok("command -v t3")) return null;
+  try {
+    execFileSync("/bin/zsh", ["-lc", 't3 project add "$1"', "zsh", project], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 60000 });
+    return null;
+  } catch (e) {
+    const said = `${e.stdout ?? ""}\n${e.stderr ?? ""}`;
+    if (/ProjectAlreadyExists|already exists/i.test(said)) return null;
+    const why = said.split("\n").map((l) => l.trim()).find(Boolean) ?? String(e.message ?? e);
+    return `T3 Code could not add this folder as a project (\`t3 project add ${project}\`): ${why}`;
+  }
 }
 
 // Fails unless the build left a branch with commits the base does not have.
@@ -463,7 +481,7 @@ const Usage = Schema.Struct({ total: Schema.Number, table: Schema.String });
 workflow(
   "harness",
   {
-    version: 9,
+    version: 10,
     payload: Schema.Struct({
       project: Schema.String,
       task: Schema.String,
