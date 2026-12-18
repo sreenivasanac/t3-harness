@@ -1,4 +1,4 @@
-// Multi-model coding harness (v8), modelled on the Vorflux flow:
+// Multi-model coding harness (v9), modelled on the Vorflux flow:
 //   triage (picks the preset) -> preflight -> explore -> clarifying questions -> plan -> decisions -> plan check -> mockups or options -> approval
 //   -> build (worktree) -> cross-vendor review/fix loop -> simplify -> out-of-scope fixes -> CodeRabbit -> UI polish
 //   -> test/fix loop -> CodeRabbit Verify -> PR description with a risk score -> project memory -> PR -> merge -> deploy
@@ -384,6 +384,8 @@ const DesignOut = Schema.Struct({
   // Existing UI: the throwaway branch that holds the options as real components, and its worktree.
   branch: Schema.optional(Schema.NullOr(Schema.String)),
   worktree: Schema.optional(Schema.NullOr(Schema.String)),
+  // Drawn in Paper: the file the build reads the picked frames back from (null when the design fell back to HTML).
+  paperFileId: Schema.optional(Schema.NullOr(Schema.String)),
 });
 const BuildOut = Schema.Struct({
   branch: Schema.String,
@@ -461,7 +463,7 @@ const Usage = Schema.Struct({ total: Schema.Number, table: Schema.String });
 workflow(
   "harness",
   {
-    version: 8,
+    version: 9,
     payload: Schema.Struct({
       project: Schema.String,
       task: Schema.String,
@@ -764,7 +766,7 @@ workflow(
           said.push(
             yield* askOne(`variant-v${version}-${i + 1}`, "variant", {
               question: `${c.title}: ${c.question}`,
-              why: `${plan.value.uiExists ? "Options built as real components" : "HTML mockups, picked at a high level only"}: ${design.value.indexPath}`,
+              why: `${plan.value.uiExists ? "Options built as real components" : design.value.paperFileId ? "Paper frames, picked at a high level only" : "HTML mockups, picked at a high level only"}: ${design.value.indexPath}`,
               area: "design",
               multiSelect: false,
               // `link` is the mockup file, absolute, so the Console can show the options side by side.
@@ -847,6 +849,7 @@ workflow(
       design_line: design
         ? ` and the approved ${plan.value.uiExists ? "options" : "mockups"} in \`${design.value.indexPath}\`` +
           (design.value.branch ? ` (built as real components on branch \`${design.value.branch}\`: start from the picked option's code there)` : "") +
+          (design.value.paperFileId ? ` (drawn in Paper, file \`${design.value.paperFileId}\`, frames listed in \`${design.value.designPlanPath}\`: read the picked frames and the owner's comments there, as the build steps say)` : "") +
           (variantPicks ? `. Where a screen has several options, build the one the owner picked:\n${variantPicks}\n` : "")
         : "",
     };
