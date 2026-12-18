@@ -19,7 +19,8 @@
 // Away mode for runs already going: `t3 workflow store set harness/away true` (back: `store set harness/away false`).
 // Every later question then takes its recommended option, and the run's summary lists them under decidedForYou.
 import { readFileSync, writeFileSync, existsSync, mkdirSync, appendFileSync, readdirSync, copyFileSync, openSync } from "node:fs";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, execFile, spawn } from "node:child_process";
+import { promisify } from "node:util";
 import { homedir } from "node:os";
 import { join, resolve, dirname, basename } from "node:path";
 
@@ -173,12 +174,12 @@ function setupRun(payload, runId, routed) {
 
 // Checks, in the first minute, what would otherwise fail hours later. `stopNow` problems end the run;
 // `missing` ones turn the steps that need them off, after asking.
-function preflight(project, cfg) {
+async function preflight(project, cfg) {
   const stopNow = [];
   const missing = [];
   if (!ok("git rev-parse --verify HEAD", project)) stopNow.push("the repository has no commit yet: commit once, then start the run again");
   if (!ok("git symbolic-ref -q HEAD", project) && !cfg.baseRef) stopNow.push("the checkout is on a detached HEAD: check out a branch, or pass baseRef");
-  const unregistered = registerProject(project);
+  const unregistered = await registerProject(project);
   if (unregistered) stopNow.push(unregistered);
   if (cfg.stages.coderabbit && !ok("coderabbit auth status")) missing.push({ what: "CodeRabbit is not signed in (`coderabbit auth login`)", stages: ["coderabbit", "verify"] });
   if (cfg.stages.pr && !ok("gh auth status")) missing.push({ what: "the GitHub CLI is not signed in (`gh auth login`)", stages: ["pr", "merge", "deploy"] });
@@ -188,11 +189,11 @@ function preflight(project, cfg) {
 
 // Agent steps run inside a T3 project, so a folder T3 does not know fails at explore. Adds it as a project
 // (a folder already added is left as it is); returns why that failed, or null. Without the t3 command the
-// check is skipped.
-function registerProject(project) {
+// check is skipped. `t3 project add` asks this same server, which runs this workflow, so it must not block.
+async function registerProject(project) {
   if (!ok("command -v t3")) return null;
   try {
-    execFileSync("/bin/zsh", ["-lc", 't3 project add "$1"', "zsh", project], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 60000 });
+    await promisify(execFile)("/bin/zsh", ["-lc", 't3 project add "$1"', "zsh", project], { encoding: "utf8", timeout: 60000 });
     return null;
   } catch (e) {
     const said = `${e.stdout ?? ""}\n${e.stderr ?? ""}`;
@@ -642,7 +643,7 @@ workflow(
     const laterCap = cfg.limits.laterQuestions ?? DEFAULT_LATER_QUESTIONS;
 
     // 0b. Preflight: problems that would otherwise surface hours into the run.
-    const pre = yield* step("preflight", { returns: Preflight }, Effect.sync(() => preflight(project, { ...cfg, baseRef: payload.baseRef })));
+    const pre = yield* step("preflight", { returns: Preflight }, Effect.promise(() => preflight(project, { ...cfg, baseRef: payload.baseRef })));
     if (pre.stopNow.length) return yield* stop(`preflight: ${pre.stopNow.join("; ")}`);
     for (const [i, m] of pre.missing.entries()) {
       const said = yield* choose(`preflight-${i + 1}`, "setup", `Before starting: ${m.what}. Continue without it?`, { turnsOff: m.stages }, [
