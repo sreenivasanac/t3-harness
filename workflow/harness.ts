@@ -1,4 +1,4 @@
-// Multi-model coding harness (v10), modelled on the Vorflux flow:
+// Multi-model coding harness (v11), modelled on the Vorflux flow:
 //   triage (picks the preset) -> preflight -> explore -> clarifying questions -> plan -> decisions -> plan check -> mockups or options -> approval
 //   -> build (worktree) -> cross-vendor review/fix loop -> simplify -> out-of-scope fixes -> CodeRabbit -> UI polish
 //   -> test/fix loop -> CodeRabbit Verify -> PR description with a risk score -> project memory -> PR -> merge -> deploy
@@ -8,6 +8,7 @@
 //   ~/.t3/harness/models/<name>.json          model profile: model, effort and permission mode per step
 //   ~/.t3/harness/harnesses/<name>.json       which profile, stages on/off, loop limits
 //   ~/.t3/harness/prompts/<step>.md           prompt per step ({{placeholders}}; common.md is prepended)
+//   ~/.t3/harness/fallbacks.json              stand-in models for a model that hits its 5-hour or weekly limit
 //   <project>/.t3/harness.json                per project: { "harness": "quick", "models": "v5", "deploy": false, ...overrides }
 //   <project>/.t3/harness/prompts/<step>.md   per-project prompt override
 //   ~/.agents/projects/<project folder name>/ project memory (knowledge.md, testing.md, preferences.md, settings.json)
@@ -15,7 +16,8 @@
 // Start a run:
 //   t3 workflow start harness --input '{"project":"/abs/path","task":"..."}' --key <unique-key>
 //   optional input: "harness": "quick", "models": "<profile>", "baseRef": "main", "thread": "<thread id to explore in>",
-//                   "autopilot": true (take the recommended option for every question), "deploy": false
+//                   "autopilot": true (take the recommended option for every question), "deploy": false,
+//                   "notifyThread": "<thread id>" (messages that thread when the run asks something, swaps a model or ends)
 // Away mode for runs already going: `t3 workflow store set harness/away true` (back: `store set harness/away false`).
 // Every later question then takes its recommended option, and the run's summary lists them under decidedForYou.
 import { readFileSync, writeFileSync, existsSync, mkdirSync, appendFileSync, readdirSync, copyFileSync, openSync } from "node:fs";
@@ -23,8 +25,10 @@ import { execFileSync, execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { homedir } from "node:os";
 import { join, resolve, dirname, basename } from "node:path";
+import { pickModel, earliestReset, readFallbacks, threadModel, hitDetails, label as modelLabel } from "./lib/model-limits.mjs";
+import { threadLimit, configureThread, notifyThread } from "./lib/t3-cli.mjs";
 
-const { workflow, step, agent, ask, stop, title, tags, subject, store, pullRequests, within } = T3;
+const { workflow, step, agent, ask, sleep, stop, title, tags, subject, store, pullRequests, within } = T3;
 
 // Same home as install.sh and the Console: T3CODE_HOME when set, else ~/.t3.
 const T3_HOME = globalThis.process?.env?.T3CODE_HOME ?? join(homedir(), ".t3");
@@ -62,6 +66,13 @@ const SUBDOMAIN_ROOT = "pragnyalabs.com";
 const DEFAULT_POOLS = { claudeAgent: 4, codex: 3, antigravity: 3, cursor: 2 };
 const DEFAULT_POOL_LIMIT = 3;
 const AWAY = store.entry("harness/away", Schema.Boolean);
+// Usage limits seen hit, shared by every run and the limit watchdog: limits/<instance>/<bucket> = { resetAt, seenAt }.
+const LIMITS_PREFIX = "limits/";
+// Most stand-in moves for one step before it falls back to pausing (or "not run" for an optional step).
+const MAX_SWAPS = 3;
+// Checker roles never run on a model that built (or, for plan checks, planned) what they check.
+const CHECKS_BUILD = ["review", "review2", "polish", "test", "risk"];
+const CHECKS_PLAN = ["planReview", "planReview2"];
 // Written into each run folder by setup, so the Console can show a step's model and mode after its thread is gone.
 const RUN_CONFIG_FILE = "config.json";
 // T3's own records: token usage per provider turn, and its price table (read-only).
@@ -478,11 +489,19 @@ const LearnOut = Schema.Struct({ summary: Schema.String, suggestedChecks: Schema
 const PrOut = Schema.Struct({ url: Schema.String, trackedSecrets: Schema.Array(Schema.String) });
 const DeployOut = Schema.Struct({ status: Schema.Literals(["live", "failed"]), url: Schema.String, summary: Schema.String });
 const Usage = Schema.Struct({ total: Schema.Number, table: Schema.String });
+const ModelSpec = Schema.Struct({
+  instanceId: Schema.String,
+  model: Schema.String,
+  options: Schema.optional(Schema.Array(Schema.Struct({ id: Schema.String, value: Schema.Union([Schema.String, Schema.Number, Schema.Boolean]) }))),
+});
+const Pick = Schema.NullOr(Schema.Struct({ model: ModelSpec, from: Schema.NullOr(ModelSpec), why: Schema.String }));
+const Hit = Schema.Struct({ limit: Schema.Boolean, error: Schema.String, resetAt: Schema.NullOr(Schema.String), at: Schema.String });
+const LimitMark = Schema.Struct({ resetAt: Schema.String, seenAt: Schema.String });
 
 workflow(
   "harness",
   {
-    version: 10,
+    version: 11,
     payload: Schema.Struct({
       project: Schema.String,
       task: Schema.String,
@@ -498,7 +517,17 @@ workflow(
       deploy: Schema.optional(Schema.Boolean),
       // Build to merge one run at a time: true locks this repository, a name locks every run that gives that name.
       lock: Schema.optional(Schema.Union([Schema.Boolean, Schema.String])),
+      // A thread (usually the orchestrator that started the run) to message when the run asks the owner something,
+      // moves a step to a stand-in model, or ends, so it can wait for messages instead of polling.
+      notifyThread: Schema.optional(Schema.String),
     }),
+    // Tell the notify thread how the run ended. Never fails: a missed message must not hold the run open.
+    onEnd: (payload, end) =>
+      Effect.sync(() => {
+        if (!payload.notifyThread) return;
+        // Not awaited inside the server's own call path; a failure is ignored.
+        notifyThread(payload.notifyThread, `Harness run ${end.id} ended: ${end.outcome}${end.reason ? ` (${end.reason})` : ""}. Details: t3 workflow show ${end.id}`).catch(() => {});
+      }),
     asks: {
       triage: "Which steps to run",
       setup: "Setup check",
@@ -536,8 +565,15 @@ workflow(
     const brief = (name, vars = {}) => render(`${setup.prompts.common}\n\n${setup.prompts[name]}`, { ...base, ...vars });
     const roleOf = (r) => cfg.roles[r] ?? (ROLE_FALLBACK[r] ? roleOf(ROLE_FALLBACK[r]) : undefined);
     const modeOf = (r) => cfg.runtimeModes?.[r] ?? (ROLE_FALLBACK[r] ? modeOf(ROLE_FALLBACK[r]) : "auto");
-    const newThread = (r) => ({ project, model: roleOf(r), runtimeMode: modeOf(r) });
+    // A new thread for a role. Its model is chosen when the step starts (routed), so a model out of quota is skipped.
+    const newThread = (r) => ({ project, role: r, runtimeMode: modeOf(r) });
     const instanceOf = new Map(); // threadId -> provider instance, so a continued thread queues in its account's pool
+    const roleOfThread = new Map(); // threadId -> harness role, so a continued thread can move to a stand-in
+    const modelOfThread = new Map(); // threadId -> the model spec the thread runs on now
+    const builtWith = new Set(); // models that built or fixed the code: reviewers and testers never use them
+    const plannedWith = new Set(); // models that wrote the plan: plan checkers never use them
+    const modelSwaps = []; // "step: from -> to (why)", in the run's result
+    const keepModel = new Set(); // threads the owner gave the run: they keep their model until a limit forces a move
     const note = (name, res, inst) => {
       const id = res?.thread?.threadId;
       if (id) threads.set(id, [...(threads.get(id) ?? []), name]);
@@ -548,12 +584,135 @@ workflow(
     // Every agent waits for a place in its provider account's pool (DEFAULT_POOLS).
     const instOf = (opts) => opts.model?.instanceId ?? instanceOf.get(opts.thread?.threadId);
     const pooled = (inst, eff) => (inst ? within(`account:${inst}`, { limit: cfg.pools?.[inst] ?? DEFAULT_POOL_LIMIT }, eff) : eff);
-    // agent() that records its thread; a failure pauses the run (the step is needed).
-    const must = (name, opts) => Effect.map(pooled(instOf(opts), agent(name, opts)), (r) => note(name, r, instOf(opts)));
-    // agent.try(): a failure or timeout is recorded as "not run" and the run carries on.
+    const sameSpec = (a, b) => a.instanceId === b.instanceId && a.model === b.model;
+    const excludeFor = (role) => (CHECKS_PLAN.includes(role) ? [...plannedWith] : CHECKS_BUILD.includes(role) ? [...builtWith] : []);
+    // A message to the notify thread; a failed send never stops the run.
+    const tell = (name, text) =>
+      payload.notifyThread ? step.try(`tell-${name}`, { returns: Schema.String }, Effect.promise(() => notifyThread(payload.notifyThread, text))) : Effect.void;
+    // The model a role should run on now: its profile model, else the first stand-in with quota (fallbacks.json).
+    const readMarks = Effect.map(store.entries(LIMITS_PREFIX, LimitMark), (rows) => rows.map((r) => ({ key: r.key.slice(LIMITS_PREFIX.length), resetAt: r.value.resetAt })));
+    const pick = (name, role, primary, skip = []) =>
+      step(name, { returns: Pick }, Effect.gen(function* () {
+        const marks = yield* readMarks;
+        return pickModel({ primary, role, fallbacks: readFallbacks(HARNESS_HOME), exclude: excludeFor(role), skip, t3Home: T3_HOME, marks });
+      }));
+    // A model for a fresh step. With every allowed model out of quota it sleeps until the first reset and picks again
+    // (up to MAX_SWAPS times). Null when nothing is allowed: every model it may use built or planned what it checks.
+    const chooseModel = (name, role, primary) =>
+      Effect.gen(function* () {
+        for (let i = 1; i <= MAX_SWAPS; i++) {
+          const key = i === 1 ? name : `${name}~wait${i}`;
+          const p = yield* pick(`pick-${key}`, role, primary);
+          if (p) return p;
+          const reset = yield* step(`reset-${key}`, { returns: Schema.Struct({ until: Schema.NullOr(Schema.String), at: Schema.String }) }, Effect.gen(function* () {
+            const marks = yield* readMarks;
+            return { until: earliestReset({ primary, role, fallbacks: readFallbacks(HARNESS_HOME), exclude: excludeFor(role), t3Home: T3_HOME, marks }), at: new Date().toISOString() };
+          }));
+          if (!reset.until) return null;
+          const minutes = Math.max(1, Math.ceil((Date.parse(reset.until) - Date.parse(reset.at)) / 60_000) + 2);
+          yield* tell(`wait-${key}`, `Harness run ${run.id}: every model step ${name} may use is out of quota; it waits ${minutes} minutes, until ${reset.until}.`);
+          yield* sleep(`wait-${key}`, `${minutes} minutes`);
+        }
+        return null;
+      });
+    const swapped = (key, from, to, why) =>
+      Effect.gen(function* () {
+        const line = `${key}: ${modelLabel(from)} -> ${modelLabel(to)}${why ? ` (${why})` : ""}`;
+        modelSwaps.push(line);
+        yield* tell(`swap-${key}`, `Harness run ${run.id} moved a step to another model. ${line}`);
+      });
+    const moveThread = (key, threadId, to) =>
+      Effect.gen(function* () {
+        yield* step(`move-${key}`, { returns: Schema.Void }, Effect.promise(() => configureThread(threadId, to)));
+        modelOfThread.set(threadId, to);
+        instanceOf.set(threadId, to.instanceId);
+      });
+    const carryOn = (opts, text) => ({ brief: `${text}\n\n${opts.brief}`, ...(opts.returns ? { returns: opts.returns } : {}), ...(opts.timeout ? { timeout: opts.timeout } : {}) });
+    // One agent step that survives usage limits. Before it starts, a fresh thread gets the role's model or a stand-in,
+    // and a continued thread moves to whichever of those has quota (back to the profile's model once it resets).
+    // When the step fails on a usage limit, the limit is recorded for every run, the same thread moves to the next
+    // stand-in (keeping its worktree and work) and carries on; with no stand-in left it sleeps until the reset.
+    // Returns { r, o }: the last agent.try result and the options it ran with.
+    const routed = (name, opts) =>
+      Effect.gen(function* () {
+        const { role: freshRole, ...rest } = opts;
+        const continued = opts.thread?.threadId;
+        const role = freshRole ?? (continued ? roleOfThread.get(continued) : undefined);
+        let o = rest;
+        if (freshRole) {
+          const primary = roleOf(freshRole);
+          const p = primary ? yield* chooseModel(name, freshRole, primary) : null;
+          o = { ...rest, model: p ? p.model : primary };
+          if (p?.from) yield* swapped(name, p.from, p.model, p.why);
+          if (primary && !p) modelSwaps.push(`${name}: no other model may check this (or none had quota), so it ran on ${modelLabel(primary)}`);
+        } else if (role && continued && roleOf(role) && modelOfThread.get(continued) && !keepModel.has(continued)) {
+          const current = modelOfThread.get(continued);
+          const p = yield* pick(`pick-${name}`, role, roleOf(role));
+          if (p && !sameSpec(p.model, current)) {
+            yield* moveThread(name, continued, p.model);
+            yield* swapped(name, current, p.model, p.from ? p.why : "its limit has reset");
+          }
+        }
+        for (let attempt = 1; ; attempt++) {
+          const stepName = attempt === 1 ? name : `${name}~${attempt}`;
+          const inst = instOf(o);
+          const r = yield* pooled(inst, agent.try(stepName, o));
+          note(stepName, r, inst);
+          const tid = r.thread?.threadId;
+          if (tid && role) roleOfThread.set(tid, role);
+          if (tid && o.model) modelOfThread.set(tid, o.model);
+          const now = (tid && modelOfThread.get(tid)) ?? o.model;
+          // A turn that failed may still have written code or plan, so its model counts as a builder or planner too.
+          if (now && role === "build") builtWith.add(now.model);
+          if (now && role === "plan") plannedWith.add(now.model);
+          if (r.outcome === "done") return { r, o };
+          if (!tid || !now || !role || attempt > MAX_SWAPS) return { r, o };
+          const hit = yield* step(`limit-${stepName}`, { returns: Hit }, Effect.gen(function* () {
+            const at = new Date().toISOString();
+            const t = yield* Effect.promise(() => threadLimit(tid));
+            if (!t.limit) return { limit: false, error: t.error || r.reason, resetAt: null, at };
+            const h = hitDetails({ t3Home: T3_HOME, instanceId: now.instanceId, model: now.model });
+            yield* store.entry(`${LIMITS_PREFIX}${now.instanceId}/${h.bucket}`, LimitMark).set({ resetAt: h.resetAt, seenAt: at });
+            return { limit: true, error: t.error, resetAt: h.resetAt, at };
+          }));
+          if (!hit.limit) return { r, o };
+          const p = yield* pick(`pick-${stepName}-next`, role, roleOf(role) ?? now, [now]);
+          if (p) {
+            yield* moveThread(stepName, tid, p.model);
+            yield* swapped(stepName, now, p.model, `${now.model} hit its usage limit, which resets ${hit.resetAt}`);
+            o = { thread: r.thread, ...carryOn(opts, `The model that was working on this step (${modelLabel(now)}) hit its usage limit, so you (${modelLabel(p.model)}) take over this thread. Continue the task from where it stopped; don't redo finished work.`) };
+          } else {
+            // Every model this role may use is out: wait for the reset, then carry on in the same thread.
+            const minutes = Math.max(1, Math.ceil((Date.parse(hit.resetAt) - Date.parse(hit.at)) / 60_000) + 2);
+            yield* tell(`wait-${stepName}`, `Harness run ${run.id}: every model step ${name} may use is out of quota; it waits ${minutes} minutes, until ${hit.resetAt}.`);
+            yield* sleep(`wait-${stepName}`, `${minutes} minutes`);
+            o = { thread: r.thread, ...carryOn(opts, "Your usage limit has reset. Continue this task from where it stopped; don't redo finished work.") };
+          }
+        }
+      });
+    // A required step: when it still fails (not a limit, or no stand-in left), one more turn in the same thread runs as
+    // agent(), so a failure then pauses the run for the owner as before.
+    const must = (name, opts) =>
+      Effect.gen(function* () {
+        const { r, o } = yield* routed(name, opts);
+        if (r.outcome === "done") return r;
+        const last = r.thread
+          ? { thread: r.thread, ...carryOn(opts, `Your last turn on this step ended early (${r.reason}). Continue the task from where you stopped and return the result.`) }
+          : o;
+        const inst = instOf(last);
+        const again = note(`${name}!`, yield* pooled(inst, agent(`${name}!`, last)), inst);
+        const tid = again.thread?.threadId;
+        const role = opts.role ?? roleOfThread.get(opts.thread?.threadId);
+        if (tid && role) roleOfThread.set(tid, role);
+        if (tid && last.model) modelOfThread.set(tid, last.model);
+        const now = tid && modelOfThread.get(tid);
+        if (now && role === "build") builtWith.add(now.model);
+        if (now && role === "plan") plannedWith.add(now.model);
+        return again;
+      });
+    // An optional step: a failure that no stand-in could save is recorded as "not run" and the run carries on.
     const maybe = (name, opts) =>
-      Effect.map(pooled(instOf(opts), agent.try(name, opts)), (r) => {
-        note(name, r, instOf(opts));
+      Effect.map(routed(name, opts), ({ r }) => {
         if (r.outcome === "failed") { notRun.push(`${name}: ${r.reason}`); return null; }
         return r;
       });
@@ -570,6 +729,7 @@ workflow(
           decidedForYou.push(`${q.question} -> ${said}`);
           return `- ${q.question}\n  Owner: ${said} (decided by the harness: the owner was away)`;
         }
+        yield* tell(`ask-${name}`, `Harness run ${run.id} is waiting for the owner: "${q.question.slice(0, 200)}". It is the owner's to answer (T3 Needs you, or the Harness Console); don't answer it yourself unless the owner told you to.`);
         const choices = q.options.map((o) => ({ value: o.label, description: `${o.recommended ? "Recommended. " : ""}${o.description}` }));
         if (q.multiSelect) choices.push({ value: "Several", description: "More than one applies: name them", requireReason: true });
         choices.push({ value: "Other", description: "Give your own answer", requireReason: true });
@@ -595,6 +755,7 @@ workflow(
           decidedForYou.push(`${titleText} -> ${rec.value}`);
           return { choice: rec.value, text: "" };
         }
+        yield* tell(`ask-${name}`, `Harness run ${run.id} is waiting for the owner: "${titleText.slice(0, 200)}". It is the owner's to answer (T3 Needs you, or the Harness Console); don't answer it yourself unless the owner told you to.`);
         const answer = yield* ask(name, {
           kind, title: titleText.slice(0, 200), data, links: CONSOLE_LINK,
           choices: options.map(({ value, description, requireReason }) => ({ value, description, ...(requireReason ? { requireReason } : {}) })),
@@ -656,6 +817,16 @@ workflow(
     }
 
     // 1. Explore (read-only by brief).
+    // A thread the owner gave the run keeps its own model; it moves only if that model hits a usage limit.
+    if (payload.thread) {
+      const given = yield* step("seed-thread", { returns: Schema.NullOr(ModelSpec) }, Effect.sync(() => threadModel(T3_HOME, payload.thread)));
+      if (given) {
+        roleOfThread.set(payload.thread, "explore");
+        modelOfThread.set(payload.thread, given);
+        instanceOf.set(payload.thread, given.instanceId);
+        keepModel.add(payload.thread);
+      }
+    }
     const explore = payload.thread
       ? yield* must("explore", { thread: { threadId: payload.thread, environmentId: null }, brief: brief("explore"), timeout: "1 hour" })
       : yield* must("explore", { ...newThread("explore"), brief: brief("explore"), timeout: "1 hour" });
@@ -855,7 +1026,7 @@ workflow(
     if (stages.build === false) {
       const usage = yield* step.try("usage", { returns: Usage }, Effect.sync(() => usageReport([...threads.entries()], setup.artifacts)));
       return {
-        models: cfg.models, plan: plan.value.planPath, mockups: design ? design.value.indexPath : null, buildNotes, decidedForYou, notRun,
+        models: cfg.models, plan: plan.value.planPath, mockups: design ? design.value.indexPath : null, buildNotes, decidedForYou, notRun, modelSwaps,
         cost: usage.outcome === "done" ? `$${usage.value.total} at API prices (${join(setup.artifacts, "cost.md")})` : "not reported",
         artifacts: setup.artifacts,
       };
@@ -1181,6 +1352,7 @@ workflow(
       followUpsSaved: savedItems.length,
       decidedForYou,
       notRun,
+      modelSwaps,
       memory: learned ? learned.value.summary : null,
       suggestedChecks: learned ? learned.value.suggestedChecks : [],
       pr: prUrl,

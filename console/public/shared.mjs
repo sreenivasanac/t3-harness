@@ -136,7 +136,8 @@ export const EFFORT_OPTION = /effort/i;
 // The roles whose model a workflow step used, in the order the workflow tries them (its newThread(r, fallback)).
 // The first role also names the permission mode. Null for a step name the workflow does not produce.
 export function stepRole(name) {
-  const n = String(name ?? "");
+  // "build~2" (the same step moved to a stand-in model after a usage limit) and "build!" (its last retry) are build.
+  const n = String(name ?? "").replace(/(~\d+|!)$/, "");
   if (n === "triage") return ["triage", "explore"];
   if (n === "explore" || n === "clarify") return ["explore"];
   if (/^plancheck-v\d+-b$/.test(n)) return ["planReview2", "risk", "review"]; // third vendor on design docs

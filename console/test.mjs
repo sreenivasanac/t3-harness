@@ -159,6 +159,7 @@ test("step names map to the roles the workflow used", () => {
     "review-1": ["review"], risk: ["risk", "review"], "test-1": ["test"], "test-1-answered-1": ["test"],
     learn: ["memory", "explore"], "polish-1": ["polish", "review"], "polish-2": ["polish", "review"], "fix-polish": ["build"],
     verify: ["test"], "verify-setup": ["test"], deploy: ["build"], "build-answered-1": ["build"],
+    "build~2": ["build"], "review-1~3": ["review"], "test-1!": ["test"], "plan-v1!": ["plan"],
   };
   for (const [name, roles] of Object.entries(cases)) assert.deepEqual(stepRole(name), roles, name);
   for (const name of ["setup", "setup-quick", "triage-pick", "preflight", "approve-v1", "merge", "something-new", ""]) assert.equal(stepRole(name), null, name);
