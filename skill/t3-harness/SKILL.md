@@ -28,6 +28,8 @@ t3 workflow start harness --input '{"project":"/abs/path","task":"<what to build
 
 Without a `harness` in the input or the project's `.t3/harness.json`, the run starts with **triage**: a cheap model picks a preset (`full`, `quick`, `design-doc` for a written design with no build, `setup` for tool setup with no PR) and the stages to drop, and shows one card, `triage-pick` ("Run <preset>", another preset, or Stop). `"stages": { "triage": false }` in a harness turns it off.
 
+**From an orchestrator thread** (a thread that starts runs and waits for them), pass `"notifyThread": "<this thread's id>"` in the input. The harness then messages that thread when the run asks the owner something, moves a step to another model, or ends. End your turn and wait for those messages; don't poll with timers or schedules. If you need a safety net, check `t3 workflow show <run>` no more than once an hour. A question the harness reports is the owner's to answer, unless the owner told you to answer.
+
 Optional input: `"harness": "quick"` (else the project's `.t3/harness.json`, else `full`), `"baseRef": "main"` (else the project's current branch) and `"thread": "<thread id>"` to explore inside an existing thread (ids from `t3 thread list --project <path> --json`). From inside a T3 thread, the T3 tools can start and manage runs too (needs Full access).
 
 ## Follow and answer
@@ -42,6 +44,26 @@ Optional input: `"harness": "quick"` (else the project's `.t3/harness.json`, els
 - `stages.memory`: a last step updates `<project>/.t3/harness/memory/` (`knowledge.md`, `testing.md`, `preferences.md`); every step reads that folder first.
 - `"autopilot": true` in a harness file, or in a run's input, answers every question except `open-pr` with the recommended option and approves the plan unasked. The run's result lists what was auto-answered.
 - The PR question shows a risk score; the description the risk step wrote is `pr-description.md` in the run folder. Findings saved for later are in `<project>/.t3/harness/follow-ups.json`.
+
+## Usage limits (5-hour and weekly)
+
+A step's model in the profile is the first choice. When a model hits a usage limit, work moves to a stand-in and comes back after the reset. You don't have to do anything for this:
+
+- **Harness steps.**
+  - Before a step starts, the harness skips any account it already knows is out. It knows this from T3's usage readings in `~/.t3/caches/<instance>.json`, or from a limit an earlier step hit (store `limits/<instance>/<bucket>`).
+  - When a step hits a limit mid-turn, the harness moves the same thread to the next stand-in with `t3 thread configure`. The worktree and the work so far stay. The step then carries on, and shows up as `<step>~2`.
+  - If every allowed model is out, the step sleeps until the reset.
+  - The next step picks again, so it returns to the profile's model once that limit has reset.
+  - The run's result lists every move under `modelSwaps`.
+- **Threads you started** (an orchestrator, a long chat).
+  - The `limit-watchdog` workflow runs every 5 minutes. It moves a thread stopped on a limit to a stand-in, tells it to continue, and moves it back after the reset once the thread is idle.
+  - To leave a thread alone: `t3 workflow store set watchdog/skip/<thread id> true`.
+- **Who stands in** is set in `~/.t3/harness/fallbacks.json`, by model:
+  - Neon (orchestration and planning) → Fable 5.2 → GPT-6.3 Astra.
+  - Fable 5.2 or Opus 5.5 on the Claude subscription → Opus through Antigravity → GPT-6.3 Astra → Neon.
+  - Checker roles (review, review2, polish, test, risk, plan checks) may also use any model in `checkers`. They never use a model that built the code, or that planned it in the case of plan checks.
+  - A stand-in keeps the step's effort.
+- **Helper code:** the shared logic is `~/.t3/workflows/lib/model-limits.mjs`. T3 loads it once, so restart T3 Code after it changes.
 
 ## Harness Console
 

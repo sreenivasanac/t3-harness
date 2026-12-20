@@ -1,0 +1,54 @@
+{
+  "description": "Stand-in models for when a model hits its 5-hour or weekly limit (owner's guideline, 2026-12-20). A step keeps its profile model while that has quota; after a hit it moves to the first stand-in listed for that model whose account still has quota, and the next step goes back once the limit resets. Neon leads orchestration and planning; Fable 5.2 or Astra 6.3 stand in for it. Claude models on the subscription fall back to Claude through Antigravity, then Astra 6.3, then Neon. Checker roles (review, test and the like) may use any model in `checkers` except the ones that built or planned what they check. A stand-in takes the effort of the model it replaces unless it lists its own options.",
+  "byModel": {
+    "gemini-pro-orchestrator-neon": [
+      { "instanceId": "claudeAgent", "model": "claude-fable-5-2" },
+      { "instanceId": "codex", "model": "gpt-6.3-astra" }
+    ],
+    "gemini-4-neon": [
+      { "instanceId": "claudeAgent", "model": "claude-fable-5-2" },
+      { "instanceId": "codex", "model": "gpt-6.3-astra" }
+    ],
+    "claude-fable-5-2": [
+      { "instanceId": "antigravity", "model": "claude-opus-5-5" },
+      { "instanceId": "codex", "model": "gpt-6.3-astra" },
+      { "instanceId": "antigravity", "model": "gemini-4-neon" }
+    ],
+    "claude-opus-5-5": [
+      { "instanceId": "antigravity", "model": "claude-opus-5-5" },
+      { "instanceId": "codex", "model": "gpt-6.3-astra" },
+      { "instanceId": "antigravity", "model": "gemini-4-neon" }
+    ],
+    "claude-sonnet-5-5": [
+      { "instanceId": "antigravity", "model": "claude-sonnet-5-5" },
+      { "instanceId": "codex", "model": "gpt-6.3-astra" },
+      { "instanceId": "antigravity", "model": "gemini-4-neon" }
+    ],
+    "claude-haiku-5-5": [
+      { "instanceId": "antigravity", "model": "gemini-4-carbon" },
+      { "instanceId": "codex", "model": "gpt-6.2-sol" }
+    ],
+    "gpt-6.3-astra": [
+      { "instanceId": "antigravity", "model": "gemini-4-neon" },
+      { "instanceId": "claudeAgent", "model": "claude-fable-5-2" }
+    ],
+    "gpt-6.2-astra": [
+      { "instanceId": "codex", "model": "gpt-6.3-astra" },
+      { "instanceId": "antigravity", "model": "gemini-4-neon" },
+      { "instanceId": "claudeAgent", "model": "claude-fable-5-2" }
+    ],
+    "gpt-6.2-sol": [
+      { "instanceId": "antigravity", "model": "gemini-4-neon" },
+      { "instanceId": "antigravity", "model": "claude-opus-5-5" },
+      { "instanceId": "claudeAgent", "model": "claude-fable-5-2" }
+    ]
+  },
+  "checkerRoles": ["review", "review2", "polish", "test", "risk", "planReview", "planReview2"],
+  "checkers": [
+    { "instanceId": "antigravity", "model": "gemini-4-neon" },
+    { "instanceId": "codex", "model": "gpt-6.3-astra" },
+    { "instanceId": "claudeAgent", "model": "claude-fable-5-2" },
+    { "instanceId": "antigravity", "model": "claude-opus-5-5" },
+    { "instanceId": "codex", "model": "gpt-6.2-sol" }
+  ]
+}

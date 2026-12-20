@@ -70,6 +70,29 @@ done
 dest="$HARNESS_HOME/worktree-setup.sh"
 if [ -e "$dest" ]; then echo "kept       $dest"; else cp "$REPO/harness/worktree-setup.sh" "$dest"; chmod +x "$dest"; echo "added      $dest"; fi
 
+# Stand-in models for usage limits: copied where you have none, like the profiles above.
+dest="$HARNESS_HOME/fallbacks.json"
+if [ ! -e "$dest" ]; then cp "$REPO/harness/fallbacks.json" "$dest"; echo "added      $dest"
+elif cmp -s "$REPO/harness/fallbacks.json" "$dest"; then :
+elif [ "${UPDATE:-0}" = "1" ]; then cp "$dest" "$dest.bak-$(date +%Y%m%d-%H%M%S)"; cp "$REPO/harness/fallbacks.json" "$dest"; echo "updated    $dest"
+else echo "differs    $dest (yours is kept; UPDATE=1 ./install.sh replaces it and keeps a backup)"; differs=1
+fi
+
+# The helper the harness and the limit watchdog share. T3 Code loads an imported helper once, so a changed helper
+# takes effect after T3 Code (or its background service) restarts.
+mkdir -p "$T3_HOME/workflows/lib"
+helper="$T3_HOME/workflows/lib/model-limits.mjs"
+if [ -e "$helper" ] && ! cmp -s "$REPO/workflow/lib/model-limits.mjs" "$helper"; then
+  echo "note: lib/model-limits.mjs changed; restart T3 Code so running workflows load the new one."
+fi
+cp "$REPO/workflow/lib/model-limits.mjs" "$helper"
+echo "helper     $helper"
+cp "$REPO/workflow/lib/t3-cli.mjs" "$T3_HOME/workflows/lib/t3-cli.mjs"
+echo "helper     $T3_HOME/workflows/lib/t3-cli.mjs"
+# The watchdog has no unfinished-run problem: each tick is a short run, so the file is simply replaced.
+cp "$REPO/workflow/limit-watchdog.ts" "$T3_HOME/workflows/limit-watchdog.ts"
+echo "workflow   $T3_HOME/workflows/limit-watchdog.ts (every 5 minutes)"
+
 if [ -e "$SKILLS/t3-harness" ] && [ ! -L "$SKILLS/t3-harness" ]; then
   echo "kept       $SKILLS/t3-harness (a folder of yours, not replaced)"
 else

@@ -40,6 +40,8 @@ It is for people who already use T3 Code with more than one agent (Claude, Codex
 
 Each step's model, reasoning effort and permission mode live in a model profile (`default`, `quick`, `v5`; a profile can inherit another and change a few steps). A harness is a JSON file that names its profile and says which stages run and how many rounds the loops get; `quick` inherits from `full` and switches most stages off. `design-doc` stops after the plan: two models from other vendors check it (one when both checkers run on the same provider account, none when the planner rates the plan low-risk), and you review it in Plannotator until you approve. `setup` evaluates, applies and commits on a local branch, with no review, test, CodeRabbit or pull request. A project can pick its harness and profile and override any part of them, and one run can take another profile.
 
+**Usage limits.** A step's model in the profile is the first choice. When a model hits its 5-hour or weekly limit, the step moves to a stand-in from `fallbacks.json` that still has quota, and the next step goes back to the profile's model once the limit resets. The harness learns about limits from T3's own usage readings and from the error a thread stops on. On a hit it moves the same thread, so the worktree and the work so far are kept, and it lists every move in the run's result. Reviewers and testers never run on the model that built the code. A separate `limit-watchdog` workflow does the same every 5 minutes for threads you started yourself, such as an orchestrator, and moves them back after the reset.
+
 **The Harness Console** (`console/`, plain Node and one HTML page, no dependencies):
 
 - **Needs you:** every open workflow question, with checkboxes when several options can apply.
@@ -125,6 +127,10 @@ T3 Code skips setup scripts for a worktree that an agent starts by itself below 
 
 ```
 workflow/harness.ts      the T3 Code workflow
+workflow/limit-watchdog.ts  moves threads you started to a stand-in model on a usage limit, and back after
+workflow/lib/model-limits.mjs  usage readings and the stand-in picker, shared by both workflows (with its tests)
+workflow/lib/t3-cli.mjs  the t3 CLI calls both workflows make, all asynchronous (a synchronous one would block the T3 server)
+harness/fallbacks.json   stand-in models per model, for 5-hour and weekly limits
 harness/harnesses/       full.json, quick.json, design-doc.json, setup.json
 harness/models/          model profiles: default.json, quick.json, v5.json
 harness/prompts/         one Markdown prompt per step; common.md is prepended to each
@@ -145,6 +151,8 @@ Where things live once installed:
 | Harness settings | `~/.t3/harness/harnesses/<name>.json` |
 | Model profiles | `~/.t3/harness/models/<name>.json` |
 | Agents at once per provider account | `~/.t3/harness/pools.json` (optional) |
+| Stand-in models for usage limits | `~/.t3/harness/fallbacks.json` |
+| Limits seen hit, and threads the watchdog moved | workflow store: `t3 workflow store list limits/`, `t3 workflow store list watchdog/` |
 | Plan reviews the Console reopens after a restart | `~/.t3/harness/console-reviews.json` |
 | Prompts | `~/.t3/harness/prompts/<step>.md` |
 | A project's own harness choice and overrides | `<project>/.t3/harness.json` |
