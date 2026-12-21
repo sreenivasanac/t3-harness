@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { pickModel, outUntil, hitDetails, bucketsFor, candidatesFor, earliestReset, LIMIT_PATTERN } from "./model-limits.mjs";
+import { pickModel, knownOut, outUntil, hitDetails, bucketsFor, candidatesFor, earliestReset, LIMIT_PATTERN } from "./model-limits.mjs";
 
 const fallbacks = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../harness/fallbacks.json"), "utf8"));
 const NOW = Date.parse("2026-12-20T12:00:00Z");
@@ -79,7 +79,6 @@ test("a tester out of Codex picks a checker that did not build", () => {
   const t3Home = home({ codex: [{ id: "primary", usedPercent: 100, resetsAt: LATER }] });
   const p = pickModel({ primary: sol, role: "test", fallbacks, exclude: ["claude-opus-5-5"], t3Home, now: NOW });
   assert.equal(p.model.model, "gemini-4-neon");
-  assert.ok(!candidatesFor(sol, "build", fallbacks).some((c) => c.model === "gpt-6.3-astra"), "a non-checker role gets only its own model's stand-ins");
 });
 
 test("a full window whose reset has passed counts as quota", () => {
@@ -88,7 +87,7 @@ test("a full window whose reset has passed counts as quota", () => {
 });
 
 test("nothing with quota gives null", () => {
-  const t3Home = home({ antigravity: [{ id: "gemini-5h", usedPercent: 100, resetsAt: LATER }], claudeAgent: [{ id: "five_hour", usedPercent: 100, resetsAt: LATER }], codex: [{ id: "primary", usedPercent: 100, resetsAt: LATER }] });
+  const t3Home = home({ antigravity: [{ id: "gemini-5h", usedPercent: 100, resetsAt: LATER }, { id: "3p-5h", usedPercent: 100, resetsAt: LATER }], claudeAgent: [{ id: "five_hour", usedPercent: 100, resetsAt: LATER }], codex: [{ id: "primary", usedPercent: 100, resetsAt: LATER }] });
   assert.equal(pickModel({ primary: neon, role: "plan", fallbacks, t3Home, now: NOW }), null);
 });
 
@@ -106,7 +105,7 @@ test("limit messages from each provider are recognised; a crash is not", () => {
 });
 
 test("earliest reset: the first allowed model back, or null when every model is excluded", () => {
-  const t3Home = home({ antigravity: [{ id: "gemini-5h", usedPercent: 100, resetsAt: LATER }], claudeAgent: [{ id: "five_hour", usedPercent: 100, resetsAt: "2026-12-20T13:00:00.000Z" }], codex: [{ id: "primary", usedPercent: 100, resetsAt: LATER }] });
+  const t3Home = home({ antigravity: [{ id: "gemini-5h", usedPercent: 100, resetsAt: LATER }, { id: "3p-5h", usedPercent: 100, resetsAt: LATER }], claudeAgent: [{ id: "five_hour", usedPercent: 100, resetsAt: "2026-12-20T13:00:00.000Z" }], codex: [{ id: "primary", usedPercent: 100, resetsAt: LATER }] });
   assert.equal(earliestReset({ primary: neon, role: "plan", fallbacks, t3Home, now: NOW }), "2026-12-20T13:00:00.000Z");
   const all = candidatesFor(neon, "review", fallbacks).map((c) => c.model);
   assert.equal(earliestReset({ primary: neon, role: "review", fallbacks, exclude: all, t3Home, now: NOW }), null);
@@ -118,4 +117,36 @@ test("workflow code never calls the t3 CLI synchronously (it runs inside the T3 
     const src = readFileSync(join(root, f), "utf8");
     assert.ok(!/(execFileSync|spawnSync|execSync)\(\s*["']t3["']/.test(src), `${f} calls t3 synchronously`);
   }
+});
+
+// 2026-12-20 Workona Phase 4: Fable's weekly window, Antigravity's Gemini week, Antigravity's Claude and Codex were
+// all out, and the orchestrator and a reviewer waited. Opus on the Claude subscription still had quota.
+const DEC20 = {
+  claudeAgent: [{ id: "five_hour", usedPercent: 3, resetsAt: LATER }, { id: "seven_day", usedPercent: 55, resetsAt: "2026-12-26T17:00:00.000Z" }, { id: "seven_day_fable", usedPercent: 100, resetsAt: "2026-12-26T17:00:00.000Z" }],
+  antigravity: [{ id: "gemini-weekly", usedPercent: 100, resetsAt: "2026-12-26T23:24:25.000Z" }, { id: "3p-5h", usedPercent: 100, resetsAt: LATER }],
+  codex: [{ id: "primary", usedPercent: 100, resetsAt: LATER }],
+};
+
+test("an orchestrator out of Neon, Fable and Astra goes on to the wide pool (Opus on the subscription)", () => {
+  const orchestrator = { instanceId: "antigravity", model: "gemini-pro-orchestrator-neon" };
+  const p = pickModel({ primary: orchestrator, role: "thread", fallbacks, t3Home: home(DEC20), now: NOW });
+  assert.equal(p.model.instanceId, "claudeAgent");
+  assert.equal(p.model.model, "claude-opus-5-5");
+});
+
+test("a reviewer never uses the model that finished the build, and uses other builders only as a last resort", () => {
+  const both = pickModel({ primary: neon, role: "review", fallbacks, exclude: ["gpt-6.3-astra"], avoid: ["claude-fable-5-2", "claude-opus-5-5"], t3Home: home(DEC20), now: NOW });
+  assert.equal(both.model.model, "claude-sonnet-5-5", "a model that did not build comes before one that helped");
+  const onlyBuilders = home({ ...DEC20, claudeAgent: [{ id: "seven_day_fable", usedPercent: 100, resetsAt: LATER }] });
+  const last = pickModel({ primary: neon, role: "review", fallbacks, exclude: ["gpt-6.3-astra", "claude-sonnet-5-5"], avoid: ["claude-opus-5-5"], t3Home: onlyBuilders, now: NOW });
+  assert.equal(last.model.model, "claude-opus-5-5");
+  assert.match(last.why, /helped build/);
+});
+
+test("a nearly-out model comes after healthy ones, and counts as out after a failed turn", () => {
+  const t3Home = home({ claudeAgent: [{ id: "five_hour", usedPercent: 97, resetsAt: LATER }] });
+  const p = pickModel({ primary: opus, role: "build", fallbacks, t3Home, now: NOW });
+  assert.equal(p.model.instanceId, "antigravity");
+  assert.equal(knownOut({ t3Home, instanceId: "claudeAgent", model: "claude-opus-5-5", now: NOW }), LATER);
+  assert.equal(knownOut({ t3Home: home({}), instanceId: "claudeAgent", model: "claude-opus-5-5", now: NOW }), null);
 });

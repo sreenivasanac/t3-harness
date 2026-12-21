@@ -7,7 +7,10 @@
 //      every workflow (store `limits/<instance>/<bucket>`), moves the thread to the first stand-in in
 //      ~/.t3/harness/fallbacks.json whose account has quota (`t3 thread configure`; T3 hands the conversation
 //      across and the worktree stays), and tells it to carry on;
-//   2. moves each such thread back to its own model once that limit has reset and the thread is idle.
+//   2. moves each such thread back to its own model once that limit has reset and the thread is idle;
+//   3. repairs harness runs that paused with a thread to notify (`notifyThread`): when the failed step's model is
+//      out of quota, it moves that step's thread to a model with quota and resumes the run; any other pause is
+//      reported to the notify thread once, so an orchestrator never waits on a run that has stopped.
 // A tick with nothing to do ends as skipped, so it stays out of run lists.
 //
 // Leave a thread alone: `t3 workflow store set watchdog/skip/<thread id> true`.
@@ -15,10 +18,10 @@
 import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { pickModel, readFallbacks, threadModel, hitDetails, outUntil, label } from "./lib/model-limits.mjs";
-import { threadLimit, configureThread, sendToThread } from "./lib/t3-cli.mjs";
+import { pickModel, readFallbacks, threadModel, hitDetails, outUntil, knownOut, label } from "./lib/model-limits.mjs";
+import { threadLimit, configureThread, sendToThread, notifyThread, workflowShow, resumeRun } from "./lib/t3-cli.mjs";
 
-const { workflow, step, skip, stop, store, every, Tick } = T3;
+const { workflow, step, skip, stop, store, runs, every, Tick } = T3;
 
 const T3_HOME = globalThis.process?.env?.T3CODE_HOME ?? join(homedir(), ".t3");
 const HARNESS_HOME = join(T3_HOME, "harness");
@@ -31,6 +34,17 @@ const SWAPPED_PREFIX = "watchdog/swapped/";
 const SKIP_PREFIX = "watchdog/skip/";
 // The time of the last limit error handled per thread, so an old error never renews a limit or reports twice.
 const SEEN_PREFIX = "watchdog/seen/";
+// Written by the harness for runs started with notifyThread: harness/notify/<run id> = thread id.
+const NOTIFY_PREFIX = "harness/notify/";
+// The pause (its detail) already reported per run, so each pause is reported once.
+const PAUSE_PREFIX = "watchdog/paused/";
+// Runs moved to a model with quota whose resume hasn't gone through yet: resumed on a later tick.
+const RESUME_PREFIX = "watchdog/resume/";
+// Notices waiting to be delivered: watchdog/outbox/<run id> = { thread, text }.
+const OUTBOX_PREFIX = "watchdog/outbox/";
+// Which harness role a step's thread plays, from the step's name, for picking a stand-in.
+const CHECK_STEP = /^(review|polish|test|risk|plancheck|plan-check|planreview)/i;
+const roleOfStep = (name) => (CHECK_STEP.test(name) ? (/^plan/i.test(name) ? "planReview" : "review") : /^(build|fix)/i.test(name) ? "build" : /^plan/i.test(name) ? "plan" : "thread");
 
 const ModelSpec = Schema.Struct({
   instanceId: Schema.String,
@@ -38,6 +52,7 @@ const ModelSpec = Schema.Struct({
   options: Schema.optional(Schema.Array(Schema.Struct({ id: Schema.String, value: Schema.Union([Schema.String, Schema.Number, Schema.Boolean]) }))),
 });
 const LimitMark = Schema.Struct({ resetAt: Schema.String, seenAt: Schema.String });
+const Outbox = Schema.Struct({ thread: Schema.String, text: Schema.String });
 const Swap = Schema.Struct({ original: ModelSpec, standIn: ModelSpec, resetAt: Schema.String, at: Schema.String });
 
 // Threads with a usage-limit error in the last LOOK_BACK_HOURS, newest first: [{ id, at }] with the latest error's time.
@@ -54,7 +69,7 @@ const sameSpec = (a, b) => a.instanceId === b.instanceId && a.model === b.model;
 
 workflow(
   "limit-watchdog",
-  { version: 1, payload: Tick, triggers: [every("5 minutes")] },
+  { version: 2, payload: Tick, triggers: [every("5 minutes")] },
   Effect.fn(function* () {
     // step.try: a scan that fails ends this tick (stopped, with the reason) instead of pausing it to be replayed later.
     const scan = yield* step.try(
@@ -124,6 +139,67 @@ workflow(
             done.push(`${t.title}: back to ${label(s.original)}`);
           }
           yield* store.entry(`${SWAPPED_PREFIX}${id}`, Swap).delete;
+        }
+
+        // 3. Harness runs paused while an orchestrator follows them.
+        const followed = new Map((yield* store.entries(NOTIFY_PREFIX, Schema.String)).map((r) => [r.key.slice(NOTIFY_PREFIX.length), r.value]));
+        if (followed.size > 0) {
+          const reported = new Map((yield* store.entries(PAUSE_PREFIX, Schema.String)).map((r) => [r.key.slice(PAUSE_PREFIX.length), r.value]));
+          const resuming = new Map((yield* store.entries(RESUME_PREFIX, Schema.String)).map((r) => [r.key.slice(RESUME_PREFIX.length), r.value]));
+          for (const run of yield* runs({ workflow: "harness", status: "paused" })) {
+            const notify = followed.get(run.id);
+            if (!notify) continue;
+            const shown = yield* Effect.promise(() => workflowShow(run.id).catch(() => null));
+            if (!shown) continue;
+            const failed = [...shown.steps].reverse().find((s) => s.status === "failed" && s.threadId);
+            if (failed && !skips.has(failed.threadId)) {
+              const t = yield* Effect.promise(() => threadLimit(failed.threadId));
+              const cur = threadModel(T3_HOME, failed.threadId) ?? (t.instanceId && t.model ? { instanceId: t.instanceId, model: t.model } : null);
+              // After a move, the thread's last error still names the model it left, so only the quota of the model it
+              // was moved to counts.
+              const lastErrorCounts = t.limit && !resuming.has(run.id);
+              const out = cur && (lastErrorCounts || knownOut({ t3Home: T3_HOME, instanceId: cur.instanceId, model: cur.model, marks, now }));
+              let move = null;
+              if (cur && out && t.status !== "running") {
+                // A checker never takes the model that finished the build; the other builders only as a last resort.
+                const role = roleOfStep(failed.name);
+                const builds = role === "review" ? shown.steps.filter((s) => /^(build|fix)/i.test(s.name) && s.threadId) : [];
+                const lastDone = [...builds].reverse().find((s) => s.status === "completed");
+                const modelOf = (s) => threadModel(T3_HOME, s.threadId)?.model;
+                const exclude = lastDone && modelOf(lastDone) ? [modelOf(lastDone)] : [];
+                const avoid = builds.map(modelOf).filter(Boolean);
+                const p = pickModel({ primary: cur, role, fallbacks, exclude, avoid, skip: [cur], t3Home: T3_HOME, marks, now });
+                if (p) {
+                  move = `${failed.name}: ${label(cur)} -> ${label(p.model)}`;
+                  // Recorded first: if the resume below fails, a later tick resumes the run on the model moved to.
+                  yield* store.entry(`${RESUME_PREFIX}${run.id}`, Schema.String).set(move);
+                  yield* Effect.promise(() => configureThread(failed.threadId, p.model));
+                }
+              }
+              const pending = move ?? (!out ? resuming.get(run.id) : undefined);
+              if (pending) {
+                const resumed = yield* Effect.promise(() => resumeRun(run.id).then(() => true, () => false));
+                if (resumed) {
+                  yield* store.entry(`${RESUME_PREFIX}${run.id}`, Schema.String).delete;
+                  yield* store.entry(`${PAUSE_PREFIX}${run.id}`, Schema.String).delete;
+                  yield* store.entry(`${OUTBOX_PREFIX}${run.id}`, Outbox).set({ thread: notify, text: `Harness run ${run.id} had paused because a model ran out of quota. The watchdog moved ${pending} and resumed the run.` });
+                  done.push(`harness ${run.id}: resumed after moving ${pending}`);
+                }
+                continue;
+              }
+            }
+            if (reported.get(run.id) !== run.detail) {
+              yield* store.entry(`${PAUSE_PREFIX}${run.id}`, Schema.String).set(run.detail ?? "");
+              yield* store.entry(`${OUTBOX_PREFIX}${run.id}`, Outbox).set({ thread: notify, text: `Harness run ${run.id} paused: ${run.detail ?? "no detail"}. If a usage limit caused it, the watchdog resumes it once a model it may use has quota; otherwise it needs a look: t3 workflow show ${run.id}, then t3 workflow resume ${run.id}.` });
+              done.push(`harness ${run.id}: paused, telling ${notify}`);
+            }
+          }
+        }
+
+        // 4. Deliver notices; one stays queued until its thread takes it (not while it waits on a question).
+        for (const { key, value } of yield* store.entries(OUTBOX_PREFIX, Outbox)) {
+          const sent = yield* Effect.promise(() => notifyThread(value.thread, value.text).catch(() => "failed"));
+          if (sent === "sent") yield* store.entry(key, Outbox).delete;
         }
         return done;
       }),

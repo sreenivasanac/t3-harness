@@ -66,6 +66,17 @@ export function outUntil({ t3Home, instanceId, model, marks = [], now = Date.now
   return ends.length ? latest(ends) : null;
 }
 
+// When a model's account is out, or so close to out (a window at NEAR_FULL or more) that a long turn would die
+// part-way: the reset time as ISO text, else null. Used after a failed turn whose error didn't name a limit (a
+// provider that stalls until the step's timeout instead of reporting its quota).
+export function knownOut({ t3Home, instanceId, model, marks = [], now = Date.now() }) {
+  const out = outUntil({ t3Home, instanceId, model, marks, now });
+  if (out) return out;
+  const buckets = bucketsFor(instanceId, model);
+  const near = readUsage(t3Home, instanceId).filter((w) => buckets.includes(w.bucket) && w.usedPercent >= NEAR_FULL && w.resetsAt && Date.parse(w.resetsAt) > now);
+  return near.length ? latest(near.map((w) => w.resetsAt)) : null;
+}
+
 // After a hit: the bucket that ran out and when it resets, from the fullest matching window, else a default wait.
 export function hitDetails({ t3Home, instanceId, model, now = Date.now() }) {
   const buckets = bucketsFor(instanceId, model);
@@ -106,11 +117,13 @@ export function readFallbacks(harnessHome, repoDefault) {
   return { byModel: {}, checkers: [], checkerRoles: [] };
 }
 
-// Every model the role may run on, in order: its own model, the stand-ins for that model, and for a checker role
-// (review, test, ...) the checker list too. Duplicates are dropped.
+// Every model the role may run on, in order: its own model, the stand-ins for that model, for a checker role
+// (review, test, ...) the checker list, and last the wide pool (`anyModel`), so a step only waits when every
+// approved account is out. Duplicates are dropped.
 export function candidatesFor(primary, role, fallbacks) {
   const list = [primary, ...(fallbacks.byModel?.[primary.model] ?? [])];
   if ((fallbacks.checkerRoles ?? []).includes(role)) list.push(...(fallbacks.checkers ?? []));
+  list.push(...(fallbacks.anyModel ?? []));
   const effort = effortOf(primary);
   const out = [];
   for (const spec of list) {
@@ -120,19 +133,26 @@ export function candidatesFor(primary, role, fallbacks) {
   return out;
 }
 
-// The model to run a step on: the first candidate whose account has quota and whose model is not excluded
-// (a checker never runs on a model that built or planned what it checks). Returns
-// { model, from, why } where `from` is the primary when a stand-in was chosen, or null when nothing has quota.
-export function pickModel({ primary, role, fallbacks, exclude = [], skip = [], t3Home, marks = [], now = Date.now() }) {
+// The model to run a step on. `exclude` is never used (the model whose work a checker checks); `avoid` is used only
+// when nothing else has quota (other models that helped build or plan it). A model whose account is out is
+// skipped, and one that is nearly out (NEAR_FULL) comes after the healthy ones. Returns { model, from, why },
+// where `from` is the primary when a stand-in was chosen, or null when nothing allowed has quota.
+export function pickModel({ primary, role, fallbacks, exclude = [], avoid = [], skip = [], t3Home, marks = [], now = Date.now() }) {
   const reasons = [];
+  const usable = [];
   for (const spec of candidatesFor(primary, role, fallbacks)) {
     if (exclude.includes(spec.model)) { reasons.push(`${spec.model} built or planned this`); continue; }
     if (skip.some((s) => same(s, spec))) continue;
     const until = outUntil({ t3Home, instanceId: spec.instanceId, model: spec.model, marks, now });
     if (until) { reasons.push(`${spec.model} on ${spec.instanceId} is out of quota until ${until}`); continue; }
-    return { model: spec, from: same(spec, primary) ? null : primary, why: reasons.join("; ") };
+    const tier = (avoid.includes(spec.model) ? 2 : 0) + (knownOut({ t3Home, instanceId: spec.instanceId, model: spec.model, marks, now }) ? 1 : 0);
+    usable.push({ spec, tier });
   }
-  return null;
+  const best = usable.sort((a, b) => a.tier - b.tier)[0];
+  if (!best) return null;
+  if (best.tier >= 2) reasons.push(`${best.spec.model} helped build or plan this, but nothing else has quota`);
+  else if (best.tier === 1) reasons.push(`${best.spec.model} on ${best.spec.instanceId} is nearly out of quota, but nothing better has any`);
+  return { model: best.spec, from: same(best.spec, primary) ? null : primary, why: reasons.join("; ") };
 }
 
 // A thread's model with its options (effort), from T3's database read-only; null when it can't be read.
