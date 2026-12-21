@@ -41,3 +41,13 @@ export async function notifyThread(threadId, text) {
   return "sent";
 }
 
+
+// A workflow run with its steps (`t3 workflow show --json`): { run, steps: [{ name, status, threadId, detail, ... }] }.
+export async function workflowShow(runId) {
+  return JSON.parse(await t3(["workflow", "show", runId, "--json"]));
+}
+
+// Resume a paused run: its failed step runs again (an agent step continues in the same thread).
+export async function resumeRun(runId) {
+  await t3(["workflow", "resume", runId]);
+}

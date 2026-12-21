@@ -78,20 +78,19 @@ elif [ "${UPDATE:-0}" = "1" ]; then cp "$dest" "$dest.bak-$(date +%Y%m%d-%H%M%S)
 else echo "differs    $dest (yours is kept; UPDATE=1 ./install.sh replaces it and keeps a backup)"; differs=1
 fi
 
-# The helper the harness and the limit watchdog share. T3 Code loads an imported helper once, so a changed helper
-# takes effect after T3 Code (or its background service) restarts.
+# The helpers the harness and the limit watchdog share. T3 Code loads an imported module once per path, so the
+# installed workflows import each helper with ?h=<hash of the helpers>: a changed helper is a new path and loads
+# on the next reload, with no T3 Code restart. Workflows already loaded keep the helpers they started with.
 mkdir -p "$T3_HOME/workflows/lib"
-helper="$T3_HOME/workflows/lib/model-limits.mjs"
-if [ -e "$helper" ] && ! cmp -s "$REPO/workflow/lib/model-limits.mjs" "$helper"; then
-  echo "note: lib/model-limits.mjs changed; restart T3 Code so running workflows load the new one."
-fi
-cp "$REPO/workflow/lib/model-limits.mjs" "$helper"
-echo "helper     $helper"
-cp "$REPO/workflow/lib/t3-cli.mjs" "$T3_HOME/workflows/lib/t3-cli.mjs"
-echo "helper     $T3_HOME/workflows/lib/t3-cli.mjs"
+cp "$REPO/workflow/lib/model-limits.mjs" "$REPO/workflow/lib/t3-cli.mjs" "$T3_HOME/workflows/lib/"
+echo "helpers    $T3_HOME/workflows/lib/model-limits.mjs, t3-cli.mjs"
 # The watchdog has no unfinished-run problem: each tick is a short run, so the file is simply replaced.
 cp "$REPO/workflow/limit-watchdog.ts" "$T3_HOME/workflows/limit-watchdog.ts"
 echo "workflow   $T3_HOME/workflows/limit-watchdog.ts (every 5 minutes)"
+helpers_hash=$(cat "$REPO/workflow/lib/model-limits.mjs" "$REPO/workflow/lib/t3-cli.mjs" | shasum | cut -c1-10)
+for f in "$target" "$T3_HOME/workflows/limit-watchdog.ts" "$T3_HOME/workflows/lib/t3-cli.mjs"; do
+  sed -i '' -E "s#(\"\./(lib/)?(model-limits|t3-cli)\.mjs)(\?h=[0-9a-f]+)?\"#\1?h=$helpers_hash\"#g" "$f"
+done
 
 if [ -e "$SKILLS/t3-harness" ] && [ ! -L "$SKILLS/t3-harness" ]; then
   echo "kept       $SKILLS/t3-harness (a folder of yours, not replaced)"

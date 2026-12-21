@@ -52,18 +52,22 @@ A step's model in the profile is the first choice. When a model hits a usage lim
 - **Harness steps.**
   - Before a step starts, the harness skips any account it already knows is out. It knows this from T3's usage readings in `~/.t3/caches/<instance>.json`, or from a limit an earlier step hit (store `limits/<instance>/<bucket>`).
   - When a step hits a limit mid-turn, the harness moves the same thread to the next stand-in with `t3 thread configure`. The worktree and the work so far stay. The step then carries on, and shows up as `<step>~2`.
-  - If every allowed model is out, the step sleeps until the reset.
+  - A turn that stalls or is cut short on a model whose account is out (or at 95% or more) counts as a limit hit too: some providers time out instead of reporting their quota.
+  - Any other failure gets one more try on a different model before the step gives up.
+  - Before a required step's last-resort turn, the harness moves its thread off a model that is out. A run never pauses on a usage limit; if every allowed model is out, the step sleeps until the first reset.
   - The next step picks again, so it returns to the profile's model once that limit has reset.
   - The run's result lists every move under `modelSwaps`.
 - **Threads you started** (an orchestrator, a long chat).
   - The `limit-watchdog` workflow runs every 5 minutes. It moves a thread stopped on a limit to a stand-in, tells it to continue, and moves it back after the reset once the thread is idle.
+  - It also watches harness runs started with `notifyThread`. When one pauses because its step's model is out of quota, it moves that step's thread to a model with quota and resumes the run. It reports any other pause to the notify thread once.
   - To leave a thread alone: `t3 workflow store set watchdog/skip/<thread id> true`.
 - **Who stands in** is set in `~/.t3/harness/fallbacks.json`, by model:
   - Neon (orchestration and planning) → Fable 5.2 → GPT-6.3 Astra.
   - Fable 5.2 or Opus 5.5 on the Claude subscription → Opus through Antigravity → GPT-6.3 Astra → Neon.
-  - Checker roles (review, review2, polish, test, risk, plan checks) may also use any model in `checkers`. They never use a model that built the code, or that planned it in the case of plan checks.
+  - After a model's own stand-ins comes the wide pool in `anyModel` (strongest first, on the Claude subscription, Antigravity and Codex), so a step waits only when every approved account is out.
+  - Checker roles (review, review2, polish, test, risk, plan checks) may also use any model in `checkers`. They never use the model that finished the build (or plan) they check; the other models that helped build it are used only when nothing else has quota.
   - A stand-in keeps the step's effort.
-- **Helper code:** the shared logic is `~/.t3/workflows/lib/model-limits.mjs`. T3 loads it once, so restart T3 Code after it changes.
+- **Helper code:** `~/.t3/workflows/lib/model-limits.mjs` and `t3-cli.mjs`. `install.sh` stamps the workflows' imports with a hash of the helpers, so a changed helper loads without restarting T3 Code.
 
 ## Harness Console
 
