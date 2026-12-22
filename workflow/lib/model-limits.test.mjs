@@ -20,7 +20,7 @@ function home(usage) {
   }
   return dir;
 }
-const opus = { instanceId: "claudeAgent", model: "claude-opus-5-5", options: [{ id: "effort", value: "medium" }] };
+const opus = { instanceId: "claudeAgent", model: "claude-opus-5-6", options: [{ id: "effort", value: "medium" }] };
 const fable = { instanceId: "claudeAgent", model: "claude-fable-5-2", options: [{ id: "effort", value: "medium" }] };
 const neon = { instanceId: "antigravity", model: "gemini-4-neon", options: [{ id: "thought_level", value: "high" }] };
 const sol = { instanceId: "codex", model: "gpt-6.2-sol", options: [{ id: "reasoningEffort", value: "high" }] };
@@ -77,7 +77,7 @@ test("a reviewer never runs on the model that built", () => {
 
 test("a tester out of Codex picks a checker that did not build", () => {
   const t3Home = home({ codex: [{ id: "primary", usedPercent: 100, resetsAt: LATER }] });
-  const p = pickModel({ primary: sol, role: "test", fallbacks, exclude: ["claude-opus-5-5"], t3Home, now: NOW });
+  const p = pickModel({ primary: sol, role: "test", fallbacks, exclude: ["claude-opus-5-6"], t3Home, now: NOW });
   assert.equal(p.model.model, "gemini-4-neon");
 });
 
@@ -131,15 +131,15 @@ test("an orchestrator out of Neon, Fable and Astra goes on to the wide pool (Opu
   const orchestrator = { instanceId: "antigravity", model: "gemini-pro-orchestrator-neon" };
   const p = pickModel({ primary: orchestrator, role: "thread", fallbacks, t3Home: home(DEC20), now: NOW });
   assert.equal(p.model.instanceId, "claudeAgent");
-  assert.equal(p.model.model, "claude-opus-5-5");
+  assert.equal(p.model.model, "claude-opus-5-6");
 });
 
 test("a reviewer never uses the model that finished the build, and uses other builders only as a last resort", () => {
-  const both = pickModel({ primary: neon, role: "review", fallbacks, exclude: ["gpt-6.3-astra"], avoid: ["claude-fable-5-2", "claude-opus-5-5"], t3Home: home(DEC20), now: NOW });
+  const both = pickModel({ primary: neon, role: "review", fallbacks, exclude: ["gpt-6.3-astra"], avoid: ["claude-fable-5-2", "claude-opus-5-6"], t3Home: home(DEC20), now: NOW });
   assert.equal(both.model.model, "claude-sonnet-5-5", "a model that did not build comes before one that helped");
   const onlyBuilders = home({ ...DEC20, claudeAgent: [{ id: "seven_day_fable", usedPercent: 100, resetsAt: LATER }] });
-  const last = pickModel({ primary: neon, role: "review", fallbacks, exclude: ["gpt-6.3-astra", "claude-sonnet-5-5"], avoid: ["claude-opus-5-5"], t3Home: onlyBuilders, now: NOW });
-  assert.equal(last.model.model, "claude-opus-5-5");
+  const last = pickModel({ primary: neon, role: "review", fallbacks, exclude: ["gpt-6.3-astra", "claude-sonnet-5-5"], avoid: ["claude-opus-5-6"], t3Home: onlyBuilders, now: NOW });
+  assert.equal(last.model.model, "claude-opus-5-6");
   assert.match(last.why, /helped build/);
 });
 
