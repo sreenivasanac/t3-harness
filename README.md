@@ -25,7 +25,7 @@ It is for people who already use T3 Code with more than one agent (Claude, Codex
 1. **Explore** the project, read-only.
 2. **Ask clarifying questions** where the task is ambiguous: product, design or technical. Each has options, a recommended one, and room for your own answer.
 3. **Plan.** A written technical plan with versions checked against the registry, a UI state matrix, test strategy, running cost and risks. A model from another vendor checks it against your request and the code, and the planner fixes what it finds, before you see it. Choices that are yours come back as decision cards.
-4. **Mockups** for work with a UI: static HTML for each screen, state and width, with two or three directions where there is a real visual choice. You pick one.
+4. **Mockups** for work with a UI: static HTML for each screen, state and width, with two or three directions where there is a real visual choice, and a short list of how the layout changes between the drawn widths. You pick one.
 5. **Approval.** Approve, or send notes and get the next plan version.
 6. **Build** in its own git worktree.
 7. **Review** by another model in a fresh worktree; findings go back to the builder, for up to three rounds. The plan rates its own risk: a low-risk plan gets one round, a high-risk plan gets two reviewers from different vendors every round (the `review2` role, which borrows the risk scorer's model unless a profile names one).

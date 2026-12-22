@@ -21,8 +21,14 @@ Mode for this run: **{{design_mode}}**, drawn in **{{design_in}}**.
 
 For every mode:
 2. **Options**: wherever the plan leaves a real visual or product choice (aesthetic, theme, colour direction, layout, density, navigation, onboarding flow), make 2 clearly different directions of the primary screen, or 3 when a third is genuinely distinct: a different idea, not a recoloured copy. Mark one recommended. Choices the plan or the owner already made stay made. Draw every state of the matrix for the recommended direction; the others need the primary screen only (the remaining states are drawn once a direction is picked).
-3. `{{artifacts}}/design/design-plan.json`: `{ "tokens": {...}, "sections": [ { "title", "key", "description", "variations": [ { "title", "key", "html_link", "is_recommended" } ] } ] }`.
-4. `{{artifacts}}/design/index.html` linking every mockup, screenshot or frame PNG, grouped by screen.
+3. `{{artifacts}}/design/design-plan.json`: `{ "tokens": {...}, "responsive": [...], "sections": [ { "title", "key", "description", "variations": [ { "title", "key", "html_link", "is_recommended" } ] } ] }`.
+   `responsive` decides the sizes nobody draws, since the designs cover 390 px and 1440 px only. For a web UI it holds about fifteen one-line decisions:
+   - where the page shell changes shape (sidebar to rail, rail to bottom tab bar or drawer) and at what width, measured from the content (the parts' minimum widths, gaps and padding), never a device width such as 768 or 1024;
+   - each component that changes shape (a table to cards, list and detail to one pane with Back, a two-column form to one, a toolbar into a More menu, a dialog to a bottom sheet), the container it measures and its narrow shape, keeping the same content in the same order;
+   - the height unit of each full-height screen (`dvh` for an app shell with a bottom bar, `svh` for a hero), what stays above the on-screen keyboard, and which bars need safe-area padding;
+   - for everything that appears only on hover, how touch and keyboard users reach it.
+   A native app leaves it empty.
+4. `{{artifacts}}/design/index.html` linking every mockup, screenshot or frame PNG, grouped by screen, with the `responsive` lines at the top.
 5. Render or screenshot everything at 390 px and 1440 px with Playwright (Paper frames: the exported PNGs), save PNGs beside it, and look at each one yourself. Fix overlap, clipping, contrast, misaligned spacing and AI-design tells before you return. Cut taglines, helper text and secondary labels a clear layout makes unneeded; form labels, error messages, prices and trust facts stay.
 
 Return the absolute paths of the index, the design plan and the PNGs, a summary of at most 150 words, `choices` (one per section with variations: `key`, `title`, a one-line `question` for the owner, and `options` with `key`, `title`, `description`, `recommended`, `link` to its HTML or PNG; an empty list when there is nothing to choose), `paperFileId` when the frames are in Paper (otherwise null), and for existing-ui the worktree's `branch` (`git branch --show-current`) and `worktree` (`git rev-parse --show-toplevel`).
