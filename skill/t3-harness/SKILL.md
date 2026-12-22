@@ -63,7 +63,7 @@ A step's model in the profile is the first choice. When a model hits a usage lim
   - To leave a thread alone: `t3 workflow store set watchdog/skip/<thread id> true`.
 - **Who stands in** is set in `~/.t3/harness/fallbacks.json`, by model:
   - Neon (orchestration and planning) → Fable 5.2 → GPT-6.3 Astra.
-  - Fable 5.2 or Opus 5.5 on the Claude subscription → Opus through Antigravity → GPT-6.3 Astra → Neon.
+  - Fable 5.2 or Opus 5.6 on the Claude subscription → Opus 5.5 through Antigravity → GPT-6.3 Astra → Neon.
   - After a model's own stand-ins comes the wide pool in `anyModel` (strongest first, on the Claude subscription, Antigravity and Codex), so a step waits only when every approved account is out.
   - Checker roles (review, review2, polish, test, risk, plan checks) may also use any model in `checkers`. They never use the model that finished the build (or plan) they check; the other models that helped build it are used only when nothing else has quota.
   - A stand-in keeps the step's effort.
