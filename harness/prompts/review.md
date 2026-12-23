@@ -8,7 +8,7 @@ Check, in order:
    A comment that defends a workaround (a timer, a cast, a disabled check, a retry that hides a race) is a `major` finding: the fix is the root cause, or a check.
 3. Security (secrets, injection, auth, unsafe input at trust boundaries), data loss and error handling.
 4. Tests that would fail if the logic broke; the plan's "Must not break" check.
-5. The UI against the mockups, the state matrix and, when the design step wrote a design plan (`design-plan.json` beside the design index), its `responsive` lines.
+5. The UI against the mockups, the state matrix and, when the design step wrote a design plan (`design-plan.json` beside the design index), its `responsive` lines. On app screens also the ten "App screens" rules in `~/.agents/design-ui.md`, on the screens this branch changes only: a broken rule is `minor` unless it hides an action, loses the user's view or shows a false empty state, which is `major`; one the approved mockup breaks on purpose is no finding.
 6. Needless code, dependencies or abstractions.
 
 Severity, judged on how often the case really happens and how bad it is: `blocking` means it would fail a test, break the main flow, or lose data or secrets; `major` should be fixed; "could be better" is `minor`. Each blocking or major finding carries a `repro`: the command, test or steps that show it, which you ran. When you could only read it, write "unproven (read only)". Every blocking or major finding quotes the exact line that causes it, with file and line number; one you cannot point to that way is `minor`.
