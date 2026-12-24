@@ -244,6 +244,15 @@ async function getPrHeadSha(prUrl) {
     return stdout.trim() || null;
   } catch { return null; }
 }
+// Atomically merges a GitHub PR only if its head still matches expectedSha (prevents check-then-merge TOCTOU races).
+async function mergePrAtSha(prUrl, expectedSha) {
+  const m = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/.exec(String(prUrl ?? ""));
+  if (!m) throw new Error(`not a GitHub PR URL: ${prUrl}`);
+  const { stdout: repoJson } = await execFileAsync("/bin/zsh", ["-lc", 'gh api "$1" --jq "{merge:.allow_merge_commit,squash:.allow_squash_merge,rebase:.allow_rebase_merge}"', "zsh", `repos/${m[1]}`], { encoding: "utf8", timeout: 60_000 });
+  const allow = JSON.parse(repoJson || "{}");
+  const method = allow.merge !== false ? "merge" : allow.squash ? "squash" : allow.rebase ? "rebase" : "merge";
+  await execFileAsync("/bin/zsh", ["-lc", 'gh api -X PUT "$1" -f sha="$2" -f merge_method="$3"', "zsh", `repos/${m[1]}/pulls/${m[2]}/merge`, expectedSha, method], { encoding: "utf8", timeout: 60_000 });
+}
 
 const projectOf = (payload) => resolve(payload.project.replace(/^~(?=\/|$)/, homedir()));
 const runFolder = (project, runId) => join(project, ".t3", "harness", "runs", runId);
@@ -509,7 +518,7 @@ const Preflight = Schema.Struct({
   warnings: Schema.Array(Schema.String),
 });
 const CheckResult = Schema.Struct({ command: Schema.String, exitCode: Schema.Number, output: Schema.String });
-const ChecksOut = Schema.Struct({ ok: Schema.Boolean, results: Schema.Array(CheckResult) });
+const ChecksOut = Schema.Struct({ ok: Schema.Boolean, results: Schema.Array(CheckResult), sha: Schema.NullOr(Schema.String) });
 const HotZonesOut = Schema.Struct({
   risk: Schema.Literals(["low", "medium", "high"]),
   bumped: Schema.Boolean,
@@ -1384,10 +1393,25 @@ workflow(
     const fix = (name, label, findings) =>
       must(name, { thread: buildThread, brief: brief("fix", { label, findings }), returns: Summary, timeout: "3 hours" });
     const unchecked = []; // fixes made in the last round of a loop, which nothing checked again
+    let lastChecks = { ok: true, results: [], sha: null };
     const runChecks = (name) =>
-      setup.checks.length > 0 && !branchProblem
-        ? step(name, { returns: ChecksOut }, Effect.promise(() => runProjectChecks(build.value.worktreePath, setup.checks)))
-        : Effect.succeed({ ok: true, results: [] });
+      Effect.gen(function* () {
+        if (!setup.checks.length || branchProblem) return { ok: true, results: [], sha: null };
+        const res = yield* step(name, { returns: ChecksOut }, Effect.promise(async () => {
+          const sha = git(project, ["rev-parse", `refs/heads/${branch}`]);
+          const out = await runProjectChecks(build.value.worktreePath, setup.checks);
+          const afterSha = git(project, ["rev-parse", `refs/heads/${branch}`]);
+          return { ...out, ok: out.ok && afterSha === sha, sha: afterSha === sha ? sha : null };
+        }));
+        lastChecks = res;
+        return res;
+      });
+    const checksSummary = () =>
+      setup.checks.length === 0
+        ? "No deterministic checks are configured for this repo."
+        : lastChecks.sha
+          ? `Deterministic checks already ran on \`${lastChecks.sha.slice(0, 7)}\`: ${lastChecks.results.map((r) => `\`${r.command}\` (exit ${r.exitCode})`).join(", ")}.`
+          : "No deterministic checks have completed on the current commit yet.";
     const guardReadOnly = (name, wt) =>
       Effect.gen(function* () {
         if (!wt || branchProblem) return;
@@ -1396,7 +1420,7 @@ workflow(
       });
 
     // Hot-zone risk floor (read from baseRef config + DEFAULT_HOT_ZONES) and initial diff size.
-    const hz = branchProblem
+    let hz = branchProblem
       ? { risk: plan.value.risk ?? "medium", bumped: false, matched: [], diffLines: 0 }
       : yield* step("hot-zones", { returns: HotZonesOut }, Effect.sync(() => {
           const files = changedFilesBetween(project, setup.baseRef, branch);
@@ -1405,8 +1429,22 @@ workflow(
         }));
     const buildDiffLines = hz.diffLines;
     effectivePlanRisk = hz.risk;
-    const qaMode = effectivePlanRisk === "high" || ["new-app", "redesign"].includes(triageTaskType) ? "deep" : "fast";
-    const securityFocus = hz.matched.length ? `${HOT_ZONE_SECURITY_FOCUS}\nMatched hot-zone files: ${hz.matched.join(", ")}` : "";
+    const refreshRisk = (name) =>
+      Effect.gen(function* () {
+        if (branchProblem) return;
+        const next = yield* step(name, { returns: HotZonesOut }, Effect.sync(() => {
+          const files = changedFilesBetween(project, setup.baseRef, branch);
+          const diffLines = countDiffLines(project, setup.baseRef, branch);
+          return { ...effectiveRisk(plan.value.risk ?? "medium", files, setup.baseHotZones), diffLines };
+        }));
+        hz = next;
+        effectivePlanRisk = next.risk;
+      });
+    const securityFocus = () => (hz.matched.length ? `${HOT_ZONE_SECURITY_FOCUS}\nMatched hot-zone files: ${hz.matched.join(", ")}` : "");
+    const computeQaMode = () =>
+      effectivePlanRisk === "high" || ["new-app", "redesign"].includes(triageTaskType) || (plan.value.hasUi && plan.value.uiExists === false)
+        ? "deep"
+        : "fast";
 
     // 3b. Simplify before review and checks, so every edited line is reviewed and tested. Skip on tiny diffs.
     if (stages.simplify && buildDiffLines >= SIMPLIFY_MIN_LINES) {
@@ -1420,6 +1458,8 @@ workflow(
       checksRes = yield* runChecks("checks-build-2");
       if (!checksRes.ok) unchecked.push(...checksRes.results.filter((r) => r.exitCode !== 0).map((r) => `check failed: ${r.command} (exit ${r.exitCode})`));
     }
+    // Re-check hot zones after simplify and build-check fixes so edits to auth/billing/infra still bump review & QA.
+    yield* refreshRisk("hot-zones-review");
 
     // 4. Cross-vendor review, each round in a fresh worktree of the build branch. Every round's real findings
     // are fixed, the last one too; the builder's reasons for leaving a finding go to the next reviewer.
@@ -1491,7 +1531,8 @@ workflow(
         ...newThread(role),
         brief: brief("review", {
           ...planVars, round: r, branch, previous, known: knownScope(),
-          security_focus: securityFocus,
+          security_focus: securityFocus(),
+          checks_summary: checksSummary(),
           round_scope: r >= 2
             ? `Round ${r} focus: first verify round ${r - 1}'s findings against the code, then review ONLY the new diff since round ${r - 1} (\`git diff ${prevReviewSha}...HEAD\`) for regressions. Do not re-open unchanged lines from round 1 unless a new bug was introduced.`
             : "",
@@ -1502,6 +1543,9 @@ workflow(
       });
     for (let r = 1; r <= reviewRounds; r++) {
       reviewerOn.clear();
+      const reviewedSha = r === 1 || branchProblem
+        ? prevReviewSha
+        : yield* step(`review-head-${r}`, { returns: Schema.String }, Effect.sync(() => git(project, ["rev-parse", `refs/heads/${branch}`])));
       // A second reviewer only counts when it runs on another provider account than the first.
       if (effectivePlanRisk === "high" && roleOf("review2")?.instanceId !== roleOf("review")?.instanceId) {
         const [a, b] = yield* Effect.all([reviewer(`review-${r}`, "review", r), reviewer(`review-${r}-b`, "review2", r)], { concurrency: 2 });
@@ -1526,14 +1570,12 @@ workflow(
       const open = review.value.findings.filter((f) => f.severity !== "minor");
       if (review.value.verdict === "clean" || open.length === 0) break;
       const fixed = yield* fix(`fix-review-${r}`, `review round ${r}`, JSON.stringify(review.value.findings, null, 2));
+      // Keep the SHA this round inspected so round r+1 sees all changes introduced by fix-review-r.
+      prevReviewSha = reviewedSha;
       const postReviewChecks = yield* runChecks(`checks-review-${r}`);
-      const postReviewState = yield* step(`review-sha-${r}`, { returns: Schema.Struct({ sha: Schema.String, lines: Schema.Number }) }, Effect.sync(() => ({
-        sha: git(project, ["rev-parse", `refs/heads/${branch}`]),
-        lines: countDiffLines(project, setup.baseRef, branch),
-      })));
-      prevReviewSha = postReviewState.sha;
-      if (diffGrowthExceeded(buildDiffLines, postReviewState.lines)) {
-        const msg = `review: stopped early after round ${r} because fixes grew the diff from ${buildDiffLines} to ${postReviewState.lines} lines`;
+      const postReviewLines = yield* step(`diff-lines-${r}`, { returns: Schema.Number }, Effect.sync(() => countDiffLines(project, setup.baseRef, branch)));
+      if (diffGrowthExceeded(buildDiffLines, postReviewLines)) {
+        const msg = `review: stopped early after round ${r} because fixes grew the diff from ${buildDiffLines} to ${postReviewLines} lines`;
         scopeLog.push(`- ${msg}`);
         unchecked.push(msg);
         break;
@@ -1580,6 +1622,10 @@ workflow(
         if (again) polishNote += `; after fixes: ${again.value.findings.length} left, report ${again.value.reportPath}`;
       }
     }
+
+    // Re-check hot zones after review fixes, CodeRabbit, and polish so QA depth reflects the latest diff.
+    yield* refreshRisk("hot-zones-test");
+    const qaMode = computeQaMode();
 
     // 9. Test the branch the way its user gets it; real failures go back to the builder, the last round's too.
     // A PARTIAL or BLOCKED result starts no fix round: the setup stopped the tester, not the code.
@@ -1639,8 +1685,28 @@ workflow(
       }
     }
 
-    // Bind verification and merge to this exact commit; any later code change must re-pass checks to update it.
-    let verifiedSha = branchProblem ? null : yield* step("verified-sha", { returns: Schema.String }, Effect.sync(() => git(project, ["rev-parse", `refs/heads/${branch}`])));
+    // Bind verification and merge to this exact commit: run configured checks if the branch moved since lastChecks.
+    let verifiedSha = null;
+    let finalChecksFailed = false;
+    if (!branchProblem) {
+      const headNow = yield* step("head-before-verify", { returns: Schema.String }, Effect.sync(() => git(project, ["rev-parse", `refs/heads/${branch}`])));
+      if (setup.checks.length > 0) {
+        if (lastChecks.sha !== headNow || !lastChecks.ok) yield* runChecks("checks-final");
+        if (lastChecks.ok && lastChecks.sha === headNow) verifiedSha = headNow;
+        else {
+          finalChecksFailed = true;
+          unchecked.push(...lastChecks.results.filter((r) => r.exitCode !== 0).map((r) => `final check failed at ${headNow.slice(0, 7)}: ${r.command} (exit ${r.exitCode})`));
+          if (!lastChecks.results.some((r) => r.exitCode !== 0)) unchecked.push(`final checks did not verify ${headNow.slice(0, 7)}`);
+        }
+      } else {
+        verifiedSha = headNow;
+      }
+    }
+    const checksStatus = setup.checks.length === 0
+      ? "none configured"
+      : lastChecks.sha
+        ? `${lastChecks.ok ? "passed" : "failed"} at ${lastChecks.sha.slice(0, 7)}`
+        : "not verified on current commit";
 
     // What happened, for the risk assessment, project memory and the run's summary.
     const openFindings = review ? review.value.findings.filter((f) => f.severity !== "minor").length : 0;
@@ -1651,7 +1717,7 @@ workflow(
       readiness.length ? `Readiness warnings:\n${readiness.map((w) => `- ${w}`).join("\n")}` : "",
       `Build: ${build.value.summary}`,
       `Checks the builder ran: ${build.value.checks.join("; ") || "none"}`,
-      `Deterministic checks: ${setup.checks.length ? (checksRes.ok ? "passed" : "failed") : "none configured"}`,
+      `Deterministic checks: ${checksStatus}`,
       `Not verified by the builder: ${build.value.notVerified.join("; ") || "nothing listed"}`,
       `Review: ${review ? `${review.value.verdict}, ${openFindings} blocking or major findings in the last round` : "not run"}`,
       `Fixed, not re-checked (fixes from the last round of a loop): ${unchecked.join("; ") || "none"}`,
@@ -1696,6 +1762,7 @@ workflow(
       // Merge only when nothing is left that a person should weigh first; otherwise ask.
       const why = [
         pr.value.trackedSecrets.length ? `secret files are tracked in git: ${pr.value.trackedSecrets.join(", ")}` : "",
+        finalChecksFailed ? "final deterministic checks did not pass on the current commit" : "",
         test && test.value.status !== "PASSED" ? `the test loop ended ${test.value.status}` : "",
         coderabbit && coderabbit.value.blockers > 0 ? `CodeRabbit left ${coderabbit.value.blockers} blockers` : "",
         r2 && r2.verdict === "Block" ? `the risk check says Block: ${r2.summary}` : "",
@@ -1820,7 +1887,11 @@ workflow(
           }
         }
         if (go) {
-          yield* step("merge", { returns: Schema.Void }, pullRequests.act({ project, url: prUrl }, "merge"));
+          if (verifiedSha && /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+/.test(prUrl)) {
+            yield* step("merge", { returns: Schema.Void }, Effect.promise(() => mergePrAtSha(prUrl, verifiedSha)));
+          } else {
+            yield* step("merge", { returns: Schema.Void }, pullRequests.act({ project, url: prUrl }, "merge"));
+          }
           merged = true;
         }
       }

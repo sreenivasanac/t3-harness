@@ -61,7 +61,7 @@ export function riskOfStep(step = "") {
 // simply the recommended option.
 export function decision({ question, why = "", step, by, time = null, picked, note = "", options, risk }) {
   const took = options.find((o) => o.label === picked);
-  const level = risk in RISK_RANK ? risk : riskOfStep(step);
+  const level = Object.hasOwn(RISK_RANK, risk) ? risk : riskOfStep(step);
   return { question, why: oneLine(why), step, by, time, risk: level, picked: took ? option(took) : picked, note: note ?? "", others: options.filter((o) => o !== took).map(option) };
 }
 

@@ -53,7 +53,7 @@ export function matchHotZones(files = [], extraGlobs = []) {
 
 // Floor only: never downgrades planRisk, and bumps to "high" whenever a hot-zone file is touched.
 export function effectiveRisk(planRisk, files = [], extraGlobs = []) {
-  const base = planRisk in RISK_ORDER ? planRisk : "medium";
+  const base = Object.hasOwn(RISK_ORDER, planRisk) ? planRisk : "medium";
   const { hit, matched } = matchHotZones(files, extraGlobs);
   if (!hit) return { risk: base, bumped: false, matched };
   return { risk: "high", bumped: RISK_ORDER[base] < RISK_ORDER.high, matched };

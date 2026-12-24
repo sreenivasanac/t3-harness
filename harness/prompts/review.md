@@ -16,7 +16,8 @@ Check, in order:
 6. Needless code, dependencies or abstractions.
 
 Scope hygiene:
-- Skip findings the repo's linter or typechecker already catches.
+- {{checks_summary}}
+- Skip findings only when the linter or typechecker check that catches them ran and passed in this run; otherwise report them.
 - Judge only the diff, code, and plan — never read other sessions' transcripts in `~/.claude/projects`.
 - Flag stubs or in-memory doubles masking untested real entry points as `blocking`.
 

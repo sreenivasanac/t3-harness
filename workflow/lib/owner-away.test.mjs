@@ -67,10 +67,17 @@ test("decisions are ranked high -> medium -> low risk, preserving order within e
     decision({ question: "Decide 1", step: "decide-v1", by: "night", picked: "A", options: opts }),
   ];
   const text = decisionsList(items);
-  const pos = (label) => text.indexOf(label);
+  const pos = (label) => {
+    const idx = text.indexOf(label);
+    assert.ok(idx >= 0, `missing label: ${label}`);
+    return idx;
+  };
   assert.ok(pos("[HIGH RISK] Merge PR") < pos("[HIGH RISK] Deploy first"));
   assert.ok(pos("[HIGH RISK] Deploy first") < pos("Approve plan"));
   assert.ok(pos("Approve plan") < pos("Decide 1"));
   assert.ok(pos("Decide 1") < pos("Clarify 1"));
   assert.ok(pos("Clarify 1") < pos("Triage"));
+  // Inherited property names must not be accepted as valid risk overrides.
+  const ctor = decision({ question: "Bad risk", step: "merge-anyway", by: "night", picked: "A", options: opts, risk: "constructor" });
+  assert.equal(ctor.risk, "high");
 });
