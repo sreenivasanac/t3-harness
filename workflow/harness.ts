@@ -579,10 +579,12 @@ workflow(
       const last = CHECKS_PLAN.includes(role) ? lastPlanned : CHECKS_BUILD.includes(role) ? lastBuilt : null;
       return last ? [last] : [];
     };
-    // The other reviewer's own model, on the high-risk plans that get two, so a stand-in doesn't review twice.
+    // The other reviewer's model on the high-risk plans that get two: the one picked for it this round, else its
+    // profile's, so one model doesn't review twice.
+    const reviewerOn = new Map(); // review or review2 -> the model picked for it in this round
     const otherReviewer = (role) => {
       const other = { review: "review2", review2: "review" }[role];
-      const model = other && plan.value.risk === "high" ? roleOf(other)?.model : null;
+      const model = other && plan.value.risk === "high" ? reviewerOn.get(other) ?? roleOf(other)?.model : null;
       return model && model !== roleOf(role)?.model ? [model] : [];
     };
     const avoidFor = (role) => (CHECKS_PLAN.includes(role) ? [...plannedWith] : CHECKS_BUILD.includes(role) ? [...builtWith, ...otherReviewer(role)] : []);
@@ -598,10 +600,15 @@ workflow(
     // The model a role should run on now: its profile model, else the first stand-in with quota (fallbacks.json).
     const readMarks = Effect.map(store.entries(LIMITS_PREFIX, LimitMark), (rows) => rows.map((r) => ({ key: r.key.slice(LIMITS_PREFIX.length), resetAt: r.value.resetAt, seenAt: r.value.seenAt })));
     const pick = (name, role, primary, skip = []) =>
-      step(name, { returns: Pick }, Effect.gen(function* () {
-        const marks = yield* readMarks;
-        return pickModel({ primary, role, fallbacks: readFallbacks(HARNESS_HOME), exclude: excludeFor(role), avoid: avoidFor(role), skip, t3Home: T3_HOME, marks });
-      }));
+      Effect.gen(function* () {
+        const remember = (p) => { if (p && ["review", "review2"].includes(role)) reviewerOn.set(role, p.model.model); return p; };
+        // Remembered inside the step, because the two reviewers pick at the same time, and after it for a replay,
+        // which does not run the step again.
+        return remember(yield* step(name, { returns: Pick }, Effect.gen(function* () {
+          const marks = yield* readMarks;
+          return remember(pickModel({ primary, role, fallbacks: readFallbacks(HARNESS_HOME), exclude: excludeFor(role), avoid: avoidFor(role), skip, t3Home: T3_HOME, marks }));
+        })));
+      });
     // A model for a fresh step. With every allowed model out of quota it sleeps until the first reset and picks again
     // (up to MAX_WAITS times). Null when nothing is allowed: every model it may use built or planned what it checks.
     const chooseModel = (name, role, primary) =>
@@ -1226,6 +1233,7 @@ workflow(
         timeout: "2 hours",
       });
     for (let r = 1; r <= reviewRounds; r++) {
+      reviewerOn.clear();
       // A second reviewer only counts when it runs on another provider account than the first.
       if (planRisk === "high" && roleOf("review2")?.instanceId !== roleOf("review")?.instanceId) {
         const [a, b] = yield* Effect.all([reviewer(`review-${r}`, "review", r), reviewer(`review-${r}-b`, "review2", r)], { concurrency: 2 });

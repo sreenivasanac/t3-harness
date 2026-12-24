@@ -57,7 +57,7 @@ A step's model in the profile is the first choice. When a model hits a usage lim
   - Before a required step's last-resort turn, the harness moves its thread off a model that is out. A run never pauses on a usage limit; if every allowed model is out, the step sleeps until the first reset.
   - The next step picks again, so it returns to the profile's model once that limit has reset.
   - The run's result lists every move under `modelSwaps`.
-  - A recorded limit is dropped once a T3 reading at least an hour newer shows that account with quota, so a limit reset early needs no cleanup.
+  - A recorded limit is dropped once a T3 reading at least an hour newer shows every window that limit covers (the account's, or one model family's) under 95% used, so a limit reset early needs no cleanup.
 - **Threads you started** (an orchestrator, a long chat).
   - The `limit-watchdog` workflow runs every 5 minutes. It moves a thread stopped on a limit to a stand-in, tells it to continue, and moves it back after the reset once the thread is idle.
   - It also watches harness runs started with `notifyThread`. When one pauses because its step's model is out of quota, it moves that step's thread to a model with quota and resumes the run. It reports any other pause to the notify thread once.
