@@ -17,6 +17,8 @@ The owner's decisions in the plan ("Owner decisions applied") are settled: a fin
 
 {{previous}}
 
-A problem this branch did not cause and the task does not cover goes in `outOfScope`, apart from the findings: what it is, the file, why it matters, and `clearFix` true when the right fix is clear on its merits (a plain bug with one obvious fix). When the fix involves a real trade-off, set `clearFix` false and give 2 to 3 `options` (`label`, `description`, `recommended` on one) for the owner.
+{{known}}
+
+A problem this branch did not cause and the task does not cover goes in `outOfScope`, apart from the findings: what it is, the file, why it matters, and `clearFix` true when the right fix is clear on its merits (a plain bug with one obvious fix). When the fix involves a real trade-off, set `clearFix` false and give 2 to 3 `options` (`label`, `description`, `recommended` on one) for the owner. Set `setup` true when the cause is the machine, an account or a service (a missing key, an extension that is not installed, a server that is down) and it kept you from checking something; the owner is asked at once, so give `options` for it. The owner has not read the code: write the summary, `why` and options in plain words, saying what they would see or lose and what each option costs, with technical names only where they need them to act.
 
 Write the findings to `{{artifacts}}/review-{{round}}.json` too. Return `verdict` ("clean" when nothing blocking or major is left, else "changes"), the findings, `outOfScope` (an empty list when there is nothing), and `worktree` (`git rev-parse --show-toplevel`).

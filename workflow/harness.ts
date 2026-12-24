@@ -1,8 +1,9 @@
-// Multi-model coding harness (v11), modelled on the Vorflux flow:
+// Multi-model coding harness (v13), modelled on the Vorflux flow:
 //   triage (picks the preset) -> preflight -> explore -> clarifying questions -> plan -> decisions -> plan check -> mockups or options -> approval
 //   -> build (worktree) -> cross-vendor review/fix loop -> simplify -> out-of-scope fixes -> CodeRabbit -> UI polish
 //   -> test/fix loop -> CodeRabbit Verify -> PR description with a risk score -> project memory -> PR -> merge -> deploy
-// Every code-changing step comes before the test loop, so the commit that was tested is the one that ships.
+// Every code-changing step comes before the test loop, so the commit that was tested is the one that ships. The one
+// exception: serious CodeRabbit comments on the pull request are fixed and checked again before the merge.
 //
 // Everything you are likely to change lives outside this file, so editing it needs no version bump:
 //   ~/.t3/harness/models/<name>.json          model profile: model, effort and permission mode per step
@@ -17,7 +18,7 @@
 //   t3 workflow start harness --input '{"project":"/abs/path","task":"..."}' --key <unique-key>
 //   optional input: "harness": "quick", "models": "<profile>", "baseRef": "main", "thread": "<thread id to explore in>",
 //                   "autopilot": true (take the recommended option for every question), "deploy": false,
-//                   "notifyThread": "<thread id>" (messages that thread when the run asks something, swaps a model or ends)
+//                   "notifyThread": "<thread id>" (messages that thread when the run asks something, waits for quota or ends)
 // Away mode for runs already going: `t3 workflow store set harness/away true` (back: `store set harness/away false`).
 // Every later question then takes its recommended option, and the run's summary lists them under decidedForYou.
 import { readFileSync, writeFileSync, existsSync, mkdirSync, appendFileSync, readdirSync, copyFileSync, openSync } from "node:fs";
@@ -26,7 +27,9 @@ import { promisify } from "node:util";
 import { homedir } from "node:os";
 import { join, resolve, dirname, basename } from "node:path";
 import { pickModel, earliestReset, readFallbacks, threadModel, hitDetails, knownOut, label as modelLabel } from "./lib/model-limits.mjs";
-import { threadLimit, configureThread, notifyThread } from "./lib/t3-cli.mjs";
+import { threadLimit, configureThread, notifyThread, workflowShow } from "./lib/t3-cli.mjs";
+import { addFindings, seriousComments } from "./lib/findings.mjs";
+import { runReport } from "./lib/run-report.mjs";
 
 const { workflow, step, agent, ask, sleep, stop, title, tags, subject, store, pullRequests, within } = T3;
 
@@ -81,9 +84,13 @@ const CHECKS_BUILD = ["review", "review2", "polish", "test", "risk"];
 const CHECKS_PLAN = ["planReview", "planReview2"];
 // Written into each run folder by setup, so the Console can show a step's model and mode after its thread is gone.
 const RUN_CONFIG_FILE = "config.json";
-// T3's own records: token usage per provider turn, and its price table (read-only).
+// T3's own records: token usage per provider turn (read-only).
 const T3_STATE_DB = join(T3_HOME, "userdata", "statev2.sqlite");
-const T3_RATES = join(T3_HOME, "userdata", "usage-model-rates.json");
+// What a run took, step by step, in its run folder.
+const REPORT_FILE = "time-and-tokens.md";
+// Added to the choices for a setup problem (a missing key, a service that is down): carry on, nothing to build.
+const SETUP_SKIP = "Carry on without it";
+const SETUP_DONE = "I fixed it";
 
 const readJson = (p) => (existsSync(p) ? JSON.parse(readFileSync(p, "utf8")) : {});
 
@@ -287,60 +294,27 @@ function cleanup(project, paths) {
   return removed;
 }
 
-// Token use and its list-price cost for each thread the run used, from T3's own records. Subscription plans
-// do not bill by token, so the cost is what the same tokens would cost on the provider's API.
-function usageReport(threads, artifacts) {
-  const rates = existsSync(T3_RATES) ? readJson(T3_RATES).document ?? {} : {};
-  const lookup = (model) => rates[model] ?? rates[`gemini/${model}`] ?? Object.entries(rates).find(([k]) => k.endsWith(`/${model}`))?.[1] ?? null;
-  // Antigravity reports the thinking level in the model name (gemini-4-neon-high); the price table lists the bare model.
-  // Its orchestrator turns are reported under an internal name. Its flash worker has no listed price and stays "not reported".
-  const ALIASES = { "gemini-pro-orchestrator-neon": "gemini-4-neon" };
-  const priceOf = (model) => lookup(ALIASES[model] ?? model) ?? lookup(model.replace(/-(low|medium|high|xhigh)$/, ""));
-  const rows = [];
-  let total = 0;
-  for (const [threadId, steps] of threads) {
-    let raw = "";
-    try {
-      const safe = threadId.replace(/'/g, "''");
-      raw = execFileSync("sqlite3", ["-readonly", "-json", T3_STATE_DB, `select payload_json from orchestration_v2_projection_provider_turns where thread_id = '${safe}'`], { encoding: "utf8" });
-    } catch { rows.push({ steps, note: "not reported" }); continue; }
-    const turns = raw.trim() ? JSON.parse(raw).map((r) => JSON.parse(r.payload_json)) : [];
-    const u = { input: 0, cached: 0, created: 0, output: 0, cost: 0, priced: true, models: new Set() };
-    for (const t of turns) {
-      const x = t.turnTokenUsage;
-      if (!x) continue;
-      const model = x.models?.[0] ?? t.model ?? "";
-      u.models.add(model);
-      u.input += x.inputTokens ?? 0; u.cached += x.cachedInputTokens ?? 0; u.created += x.cacheCreationTokens ?? 0; u.output += x.outputTokens ?? 0;
-      const p = priceOf(model);
-      if (!p) { u.priced = false; continue; }
-      const fresh = Math.max(0, (x.inputTokens ?? 0) - (x.cachedInputTokens ?? 0) - (x.cacheCreationTokens ?? 0));
-      u.cost += fresh * (p.input_cost_per_token ?? 0) + (x.cachedInputTokens ?? 0) * (p.cache_read_input_token_cost ?? p.input_cost_per_token ?? 0)
-        + (x.cacheCreationTokens ?? 0) * (p.cache_creation_input_token_cost ?? p.input_cost_per_token ?? 0) + (x.outputTokens ?? 0) * (p.output_cost_per_token ?? 0);
-    }
-    total += u.cost;
-    rows.push({ steps, models: [...u.models].join(", "), input: u.input, cached: u.cached, output: u.output, cost: turns.length ? (u.priced ? u.cost : null) : null, note: turns.length ? "" : "not reported" });
-  }
-  const fmt = (n) => (n == null ? "not reported" : `$${n.toFixed(2)}`);
-  const table = ["| Steps | Model | Input tokens (cached) | Output tokens | API-price cost |", "|---|---|---|---|---|",
-    ...rows.map((r) => `| ${r.steps.join(", ")} | ${r.models ?? ""} | ${r.input ?? "—"} (${r.cached ?? "—"}) | ${r.output ?? "—"} | ${r.note || fmt(r.cost)} |`),
-    `| **Total** | | | | **${fmt(total)}** |`].join("\n");
-  writeFileSync(join(artifacts, "cost.md"), `# Cost of this run\n\nFrom T3's token records, priced at each provider's API list price (a subscription bills differently).\n\n${table}\n`);
-  return { total: Math.round(total * 100) / 100, table };
+// Writes the run's time and tokens per step to its folder and returns the one-line summary. Asynchronous: the t3
+// command asks this same server.
+async function usageReport(runId, artifacts) {
+  const { run, steps } = await workflowShow(runId);
+  const turnsOf = (threadId) => {
+    const safe = threadId.replace(/'/g, "''");
+    const raw = execFileSync("sqlite3", ["-readonly", "-json", T3_STATE_DB, `select payload_json from orchestration_v2_projection_provider_turns where thread_id = '${safe}'`], { encoding: "utf8", timeout: 30_000, maxBuffer: 64 * 1024 * 1024 });
+    return raw.trim() ? JSON.parse(raw).map((r) => JSON.parse(r.payload_json)) : [];
+  };
+  const { line, table } = runReport({ run, steps, turnsOf });
+  const file = join(artifacts, REPORT_FILE);
+  writeFileSync(file, `# Time and tokens of this run\n\n${line}.\n\n${table}\n`);
+  return `${line} (${file})`;
 }
 
-// Two reports of one problem, usually one from the reviewer and one from the tester: the same file
-// (ignoring a line number) and mostly the same words.
-// ponytail: word-overlap heuristic; have a model merge the list if this starts misjudging.
-const words = (s) => new Set(s.toLowerCase().match(/[a-z0-9]{3,}/g) ?? []);
-function sameFinding(a, b) {
-  const file = (x) => (x.file ?? "").replace(/:\d+.*$/, "");
-  if (file(a) !== file(b)) return false;
-  if (a.summary.trim().toLowerCase() === b.summary.trim().toLowerCase()) return true; // also covers text with no Latin words
-  const wa = words(a.summary);
-  const wb = words(b.summary);
-  const shared = [...wa].filter((w) => wb.has(w)).length;
-  return shared / Math.max(1, Math.min(wa.size, wb.size)) >= 0.5;
+// CodeRabbit's critical and major comments on a pull request. Its check passes even when it left some.
+async function prComments(url) {
+  const m = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/.exec(url);
+  if (!m) return []; // not GitHub
+  const { stdout } = await promisify(execFile)("/bin/zsh", ["-lc", 'gh api --paginate --slurp "$1"', "zsh", `repos/${m[1]}/pulls/${m[2]}/comments`], { encoding: "utf8", timeout: 60_000, maxBuffer: 32 * 1024 * 1024 });
+  return seriousComments(JSON.parse(stdout).flat());
 }
 
 // The steps a config runs, in order, for the triage card ("explore, plan, build, review x3, ...").
@@ -446,6 +420,8 @@ const Scope = Schema.Struct({
   file: Schema.optional(Schema.NullOr(Schema.String)),
   why: Schema.String,
   clearFix: Schema.optional(Schema.Boolean),
+  // The cause is the machine, an account or a service, and it kept the agent from checking something.
+  setup: Schema.optional(Schema.Boolean),
   options: Schema.optional(Schema.Array(Option_)),
 });
 const ReviewOut = Schema.Struct({
@@ -494,7 +470,7 @@ const CodeRabbitOut = Schema.Struct({ summary: Schema.String, blockers: Schema.N
 const LearnOut = Schema.Struct({ summary: Schema.String, suggestedChecks: Schema.Array(Schema.String) });
 const PrOut = Schema.Struct({ url: Schema.String, trackedSecrets: Schema.Array(Schema.String) });
 const DeployOut = Schema.Struct({ status: Schema.Literals(["live", "failed"]), url: Schema.String, summary: Schema.String });
-const Usage = Schema.Struct({ total: Schema.Number, table: Schema.String });
+const PrComment = Schema.Struct({ id: Schema.Number, severity: Schema.String, file: Schema.String, line: Schema.NullOr(Schema.Number), url: Schema.String, body: Schema.String });
 const ModelSpec = Schema.Struct({
   instanceId: Schema.String,
   model: Schema.String,
@@ -507,7 +483,7 @@ const LimitMark = Schema.Struct({ resetAt: Schema.String, seenAt: Schema.String 
 workflow(
   "harness",
   {
-    version: 12,
+    version: 13,
     payload: Schema.Struct({
       project: Schema.String,
       task: Schema.String,
@@ -524,7 +500,7 @@ workflow(
       // Build to merge one run at a time: true locks this repository, a name locks every run that gives that name.
       lock: Schema.optional(Schema.Union([Schema.Boolean, Schema.String])),
       // A thread (usually the orchestrator that started the run) to message when the run asks the owner something,
-      // moves a step to a stand-in model, or ends, so it can wait for messages instead of polling.
+      // waits for quota, or ends, so it can wait for messages instead of polling.
       notifyThread: Schema.optional(Schema.String),
     }),
     // Tell the notify thread how the run ended. Never fails: a missed message must not hold the run open.
@@ -564,7 +540,6 @@ workflow(
     let autopilot = payload.autopilot ?? cfg.autopilot ?? false;
     const decidedForYou = []; // questions the harness answered with the recommended option
     const notRun = []; // steps that failed or timed out and were skipped instead of pausing the run
-    const threads = new Map(); // threadId -> step names, for the cost report
     const worktrees = []; // read-only worktrees to remove at the end
 
     const project = setup.project;
@@ -584,11 +559,10 @@ workflow(
     const plannedWith = new Set(); // models that wrote the plan: plan checkers use them only as a last resort
     let lastBuilt = null; // the model of the last build or fix turn that finished: checkers never use it
     let lastPlanned = null; // the model of the last plan turn that finished: plan checkers never use it
-    const modelSwaps = []; // "step: from -> to (why)", in the run's result
+    const modelSwaps = []; // which steps ran on a stand-in and why, in the run's result
     const keepModel = new Set(); // threads the owner gave the run: they keep their model until a limit forces a move
-    const note = (name, res, inst) => {
+    const note = (res, inst) => {
       const id = res?.thread?.threadId;
-      if (id) threads.set(id, [...(threads.get(id) ?? []), name]);
       if (id && inst) instanceOf.set(id, inst);
       if (res?.value?.worktree) worktrees.push(res.value.worktree);
       return res;
@@ -612,7 +586,7 @@ workflow(
     const tell = (name, text) =>
       payload.notifyThread ? step.try(`tell-${name}`, { returns: Schema.String }, Effect.promise(() => notifyThread(payload.notifyThread, text))) : Effect.void;
     // The model a role should run on now: its profile model, else the first stand-in with quota (fallbacks.json).
-    const readMarks = Effect.map(store.entries(LIMITS_PREFIX, LimitMark), (rows) => rows.map((r) => ({ key: r.key.slice(LIMITS_PREFIX.length), resetAt: r.value.resetAt })));
+    const readMarks = Effect.map(store.entries(LIMITS_PREFIX, LimitMark), (rows) => rows.map((r) => ({ key: r.key.slice(LIMITS_PREFIX.length), resetAt: r.value.resetAt, seenAt: r.value.seenAt })));
     const pick = (name, role, primary, skip = []) =>
       step(name, { returns: Pick }, Effect.gen(function* () {
         const marks = yield* readMarks;
@@ -637,15 +611,23 @@ workflow(
         }
         return null;
       });
-    const swapped = (key, from, to, why) =>
-      Effect.gen(function* () {
-        const line = `${key}: ${modelLabel(from)} -> ${modelLabel(to)}${why ? ` (${why})` : ""}`;
-        modelSwaps.push(line);
-        yield* tell(`swap-${key}`, `Harness run ${run.id} moved a step to another model. ${line}`);
-      });
+    // Step names must be unique in a run, but one step can move models twice under the same key (once before it
+    // starts, again on a usage limit). The first use keeps the plain name; later uses get #2, #3. Deterministic on replay because it counts in step order.
+    const usedNames = new Map();
+    const uniqueName = (n) => {
+      const c = (usedNames.get(n) ?? 0) + 1;
+      usedNames.set(n, c);
+      return c === 1 ? n : `${n}#${c}`;
+    };
+    // Listed in the run's result, not messaged: the harness handled it and nobody has to act. `started` is false for a
+    // step that has not begun, so the line doesn't read as if its work was thrown away or done twice.
+    const swapped = (key, from, to, why, started = true) => {
+      const what = started ? `moved from ${modelLabel(from)} to ${modelLabel(to)}, keeping its work` : `runs on ${modelLabel(to)} instead of ${modelLabel(from)}`;
+      modelSwaps.push(`${key}: ${what}${why ? ` (${why})` : ""}`);
+    };
     const moveThread = (key, threadId, to) =>
       Effect.gen(function* () {
-        yield* step(`move-${key}`, { returns: Schema.Void }, Effect.promise(() => configureThread(threadId, to)));
+        yield* step(uniqueName(`move-${key}`), { returns: Schema.Void }, Effect.promise(() => configureThread(threadId, to)));
         modelOfThread.set(threadId, to);
         instanceOf.set(threadId, to.instanceId);
       });
@@ -665,14 +647,14 @@ workflow(
           const primary = roleOf(freshRole);
           const p = primary ? yield* chooseModel(name, freshRole, primary) : null;
           o = { ...rest, model: p ? p.model : primary };
-          if (p?.from) yield* swapped(name, p.from, p.model, p.why);
+          if (p?.from) swapped(name, p.from, p.model, p.why, false);
           if (primary && !p) modelSwaps.push(`${name}: no other model may check this (or none had quota), so it ran on ${modelLabel(primary)}`);
         } else if (role && continued && roleOf(role) && modelOfThread.get(continued) && !keepModel.has(continued)) {
           const current = modelOfThread.get(continued);
           const p = yield* pick(`pick-${name}`, role, roleOf(role));
           if (p && !sameSpec(p.model, current)) {
             yield* moveThread(name, continued, p.model);
-            yield* swapped(name, current, p.model, p.from ? p.why : "its limit has reset");
+            swapped(name, current, p.model, p.from ? p.why : "its limit has reset");
           }
         }
         let triedOther = false;
@@ -680,7 +662,7 @@ workflow(
           const stepName = attempt === 1 ? name : `${name}~${attempt}`;
           const inst = instOf(o);
           const r = yield* pooled(inst, agent.try(stepName, o));
-          note(stepName, r, inst);
+          note(r, inst);
           const tid = r.thread?.threadId;
           if (tid && role) roleOfThread.set(tid, role);
           if (tid && o.model) modelOfThread.set(tid, o.model);
@@ -709,14 +691,14 @@ workflow(
             const p = yield* pick(`pick-${stepName}-other`, role, roleOf(role) ?? now, [now]);
             if (!p) return { r, o };
             yield* moveThread(stepName, tid, p.model);
-            yield* swapped(stepName, now, p.model, `its turn failed: ${String(hit.error).slice(0, 160)}`);
+            swapped(stepName, now, p.model, `its turn failed: ${String(hit.error).slice(0, 160)}`);
             o = { thread: r.thread, ...carryOn(opts, `The model that was working on this step (${modelLabel(now)}) stopped early (${String(hit.error).slice(0, 200)}), so you (${modelLabel(p.model)}) take over this thread. Continue the task from where it stopped; don't redo finished work.`) };
             continue;
           }
           const p = yield* pick(`pick-${stepName}-next`, role, roleOf(role) ?? now, [now]);
           if (p) {
             yield* moveThread(stepName, tid, p.model);
-            yield* swapped(stepName, now, p.model, `${now.model} hit its usage limit, which resets ${hit.resetAt}`);
+            swapped(stepName, now, p.model, `${now.model} hit its usage limit, which resets ${hit.resetAt}`);
             o = { thread: r.thread, ...carryOn(opts, `The model that was working on this step (${modelLabel(now)}) hit its usage limit, so you (${modelLabel(p.model)}) take over this thread. Continue the task from where it stopped; don't redo finished work.`) };
           } else {
             // Every model this role may use is out: wait for the reset, then carry on in the same thread.
@@ -727,7 +709,7 @@ workflow(
             const back = yield* pick(`pick-${stepName}-after`, role, roleOf(role) ?? now);
             if (back && !sameSpec(back.model, now)) {
               yield* moveThread(`${stepName}-after`, tid, back.model);
-              yield* swapped(`${stepName}-after`, now, back.model, "first model with quota after the wait");
+              swapped(`${stepName}-after`, now, back.model, "first model with quota after the wait");
             }
             o = { thread: r.thread, ...carryOn(opts, "The usage limit that stopped this step has reset. Continue this task from where it stopped; don't redo finished work.") };
           }
@@ -749,7 +731,7 @@ workflow(
           const p = yield* pick(`pick-${key}-ready`, role, roleOf(role) ?? now, [now]);
           if (p) {
             yield* moveThread(`${key}-ready`, tid, p.model);
-            yield* swapped(`${key}-ready`, now, p.model, `${now.model} is out of quota until ${state.out}`);
+            swapped(`${key}-ready`, now, p.model, `${now.model} is out of quota until ${state.out}`);
             return;
           }
           const minutes = Math.max(1, Math.ceil((Date.parse(state.out) - Date.parse(state.at)) / 60_000) + 2);
@@ -769,7 +751,7 @@ workflow(
           ? { thread: r.thread, ...carryOn(opts, `Your last turn on this step ended early (${r.reason}). Continue the task from where you stopped and return the result.`) }
           : o;
         const inst = instOf(last);
-        const again = note(`${name}!`, yield* pooled(inst, agent(`${name}!`, last)), inst);
+        const again = note(yield* pooled(inst, agent(`${name}!`, last)), inst);
         const tid = again.thread?.threadId;
         if (tid && role) roleOfThread.set(tid, role);
         if (tid && last.model && !modelOfThread.get(tid)) modelOfThread.set(tid, last.model);
@@ -785,9 +767,20 @@ workflow(
 
     // Away mode can be switched on while a run is going, so it is read (journaled) before each question.
     const away = (name) => step(`away-${name}`, { returns: Schema.Boolean }, Effect.map(AWAY.get, (v) => Option.isSome(v) && v.value === true));
+    // Messages the notify thread that a question is open.
+    const tellAsk = (name, text) => tell(`ask-${name}`, `Harness run ${run.id} is waiting for the owner: ${text}\nIt is the owner's to answer (T3 Needs you, or the Harness Console); don't answer it yourself unless the owner told you to.`);
+    // The questions of one round in a single message, with their options, so the owner can be asked all at once.
+    // Returns true when it was sent; the cards then open one after another without a message each.
+    const tellRound = (name, questions) =>
+      Effect.gen(function* () {
+        if (questions.length < 2 || autopilot || (yield* away(`round-${name}`))) return false;
+        const listed = questions.map((q, i) => `${i + 1}. ${q.question}\n${q.options.map((o) => `   - ${o.label}${o.recommended ? " (recommended)" : ""}: ${String(o.description).slice(0, 200)}`).join("\n")}`);
+        yield* tellAsk(name, `${questions.length} questions, listed here once. Their cards open one after another, in this order.\n${listed.join("\n")}`);
+        return true;
+      });
     // One question card. Multi-select questions get a "Several" choice whose text names the options that apply
     // (the Harness Console sends real multi-select answers in that same shape). Returns "question\n  Owner: answer".
-    const askOne = (name, kind, q) =>
+    const askOne = (name, kind, q, told = false) =>
       Effect.gen(function* () {
         if (autopilot || (yield* away(name))) {
           const pick = q.options.find((o) => o.recommended) ?? q.options[0];
@@ -795,7 +788,7 @@ workflow(
           decidedForYou.push(`${q.question} -> ${said}`);
           return `- ${q.question}\n  Owner: ${said} (decided by the harness: the owner was away)`;
         }
-        yield* tell(`ask-${name}`, `Harness run ${run.id} is waiting for the owner: "${q.question.slice(0, 200)}". It is the owner's to answer (T3 Needs you, or the Harness Console); don't answer it yourself unless the owner told you to.`);
+        if (!told) yield* tellAsk(name, `"${q.question.slice(0, 200)}".`);
         const choices = q.options.map((o) => ({ value: o.label, description: `${o.recommended ? "Recommended. " : ""}${o.description}` }));
         if (q.multiSelect) choices.push({ value: "Several", description: "More than one applies: name them", requireReason: true });
         choices.push({ value: "Other", description: "Give your own answer", requireReason: true });
@@ -813,7 +806,7 @@ workflow(
       });
     // A choice question: { choice, text } with the owner's pick (and any note), the recommended option when the
     // owner is away, or null on no answer. `autoPick: false` returns null instead of deciding while away.
-    const choose = (name, kind, titleText, data, options, autoPick = true) =>
+    const choose = (name, kind, titleText, data, options, autoPick = true, told = false) =>
       Effect.gen(function* () {
         const rec = options.find((o) => o.recommended) ?? options[0];
         if (autopilot || (yield* away(name))) {
@@ -821,7 +814,7 @@ workflow(
           decidedForYou.push(`${titleText} -> ${rec.value}`);
           return { choice: rec.value, text: "" };
         }
-        yield* tell(`ask-${name}`, `Harness run ${run.id} is waiting for the owner: "${titleText.slice(0, 200)}". It is the owner's to answer (T3 Needs you, or the Harness Console); don't answer it yourself unless the owner told you to.`);
+        if (!told) yield* tellAsk(name, `"${titleText.slice(0, 200)}".`);
         const answer = yield* ask(name, {
           kind, title: titleText.slice(0, 200), data, links: CONSOLE_LINK,
           choices: options.map(({ value, description, requireReason }) => ({ value, description, ...(requireReason ? { requireReason } : {}) })),
@@ -902,7 +895,9 @@ workflow(
     if (stages.clarify) {
       const clarify = yield* must("clarify", { thread: explore.thread, brief: brief("clarify"), returns: ClarifyOut, timeout: "1 hour" });
       const answers = [];
-      for (const [i, q] of clarify.value.questions.slice(0, 8).entries()) answers.push(yield* askOne(`clarify-${i + 1}`, "clarify", q));
+      const questions = clarify.value.questions.slice(0, 8);
+      const told = yield* tellRound("clarify", questions);
+      for (const [i, q] of questions.entries()) answers.push(yield* askOne(`clarify-${i + 1}`, "clarify", q, told));
       const assumed = clarify.value.assumptions.map((a) => `- ${a}`).join("\n");
       clarifications =
         (answers.length ? `The owner answered these clarifying questions; follow the answers:\n${answers.join("\n")}\n` : "") +
@@ -957,8 +952,9 @@ workflow(
     const decide = (tag) => Effect.gen(function* () {
       for (let round = 1; round <= 3 && plan.value.decisions.length > 0; round++) {
         const answers = [];
+        const told = stages.decisions ? yield* tellRound(`decide-v${version}-${tag}-r${round}`, plan.value.decisions) : false;
         for (const [i, d] of plan.value.decisions.entries()) {
-          if (stages.decisions) answers.push(yield* askOne(`decide-v${version}-${tag}-r${round}-${i + 1}`, "decision", { ...d, multiSelect: false }));
+          if (stages.decisions) answers.push(yield* askOne(`decide-v${version}-${tag}-r${round}-${i + 1}`, "decision", { ...d, multiSelect: false }, told));
           else {
             const pick = d.options.find((o) => o.recommended) ?? d.options[0];
             decidedForYou.push(`${d.question} -> ${pick?.label ?? "no options"}`);
@@ -1018,9 +1014,7 @@ workflow(
       let picks = "";
       if (design && design.value.choices.length > 0) {
         const said = [];
-        for (const [i, c] of design.value.choices.entries()) {
-          said.push(
-            yield* askOne(`variant-v${version}-${i + 1}`, "variant", {
+        const cards = design.value.choices.map((c) => ({
               question: `${c.title}: ${c.question}`,
               why: `${plan.value.uiExists ? "Options built as real components" : design.value.paperFileId ? "Paper frames, picked at a high level only" : "HTML mockups, picked at a high level only"}: ${design.value.indexPath}`,
               area: "design",
@@ -1033,9 +1027,9 @@ workflow(
                 link: /^https?:/.test(o.link) ? o.link : resolve(dirname(design.value.indexPath), o.link),
               })),
               extra: { mockups: design.value.indexPath },
-            }),
-          );
-        }
+        }));
+        const told = yield* tellRound(`variant-v${version}`, cards);
+        for (const [i, card] of cards.entries()) said.push(yield* askOne(`variant-v${version}-${i + 1}`, "variant", card, told));
         picks = said.join("\n");
       }
       variantPicks = picks;
@@ -1051,6 +1045,7 @@ workflow(
       const inPlannotator = design || stages.build === false
         ? yield* step(`plannotator-v${version}`, { returns: Schema.Boolean }, Effect.sync(() => openPlannotator(reviewFiles, reviewOut, `Plan v${version}${design ? " and mockups" : ""}`)))
         : false;
+      yield* tellAsk(`approve-v${version}`, `"Approve plan v${version}${design ? " and mockups" : ""}?" (${plan.value.planPath}).`);
       const verdict = yield* ask(`approve-v${version}`, {
         kind: "approval",
         title: `Approve plan v${version}${design ? " and mockups" : ""}?`,
@@ -1090,10 +1085,10 @@ workflow(
 
     // Design-doc runs end here: the approved plan is the deliverable.
     if (stages.build === false) {
-      const usage = yield* step.try("usage", { returns: Usage }, Effect.sync(() => usageReport([...threads.entries()], setup.artifacts)));
+      const usage = yield* step.try("usage", { returns: Schema.String }, Effect.promise(() => usageReport(run.id, setup.artifacts)));
       return {
         models: cfg.models, plan: plan.value.planPath, mockups: design ? design.value.indexPath : null, buildNotes, decidedForYou, notRun, modelSwaps,
-        cost: usage.outcome === "done" ? `$${usage.value.total} at API prices (${join(setup.artifacts, "cost.md")})` : "not reported",
+        time: usage.outcome === "done" ? usage.value : "not reported",
         artifacts: setup.artifacts,
       };
     }
@@ -1152,13 +1147,66 @@ workflow(
     let review = undefined;
     let previous = "";
     const scope = []; // problems outside the task, from the reviewer and the tester
+    // Out-of-scope findings. A fix that is clear on its merits is made without asking and
+    // listed in the summary and the PR; one with a real trade-off goes to the owner with options. The tester's
+    // findings come after the test loop and are saved or asked about, never fixed in this run (that would ship
+    // untested code). A report that looks like one already listed, in this call or an earlier one, is not asked again.
+    // Setup problems are always the owner's: they are asked right after the review round that hit them.
+    const scopeLog = [];
+    const savedItems = [];
+    const ignoredItems = [];
+    const scopeGroups = []; // every problem listed so far, with each wording it was reported in
+    const handleScope = (prefix, list, allowFix) =>
+      Effect.gen(function* () {
+        const items = addFindings(scopeGroups, list);
+        items.splice(MAX_SCOPE_ITEMS);
+        const isClear = (item) => item.clearFix && allowFix && !item.setup;
+        const choicesFor = (item) => {
+          const later = { value: "Save for a new run", description: "Keep it in the project's follow-ups list" };
+          const given = (item.options ?? []).map((o) => ({ value: o.label, description: o.description, recommended: o.recommended }));
+          const offered = given.length ? given : [item.setup ? { value: SETUP_SKIP, description: "The run goes on; what this blocks stays unchecked", recommended: true } : { ...later, recommended: true }];
+          const extra = [
+            ...(item.setup ? [{ value: SETUP_DONE, description: "It works now; the next steps try again" }, { value: SETUP_SKIP, description: "The run goes on; what this blocks stays unchecked" }] : []),
+            ...(allowFix && !item.setup ? [{ value: "Fix now", description: "The builder fixes it on this branch before the pull request" }] : []),
+            later,
+            { value: "Ignore", description: "Drop it; later runs won't raise it again" },
+          ].filter((x) => !offered.some((o) => o.value === x.value));
+          return [...offered, ...extra];
+        };
+        const titleOf = (item) => `${item.setup ? "Setup problem" : "Outside this task"}: ${item.summary}`;
+        const toAsk = items.filter((item) => !isClear(item));
+        const told = yield* tellRound(prefix, toAsk.map((item) => ({ question: titleOf(item), options: choicesFor(item).map((o) => ({ ...o, label: o.value })) })));
+        const fixNow = [];
+        for (const [i, item] of items.entries()) {
+          let choice;
+          if (isClear(item)) choice = "Fix now";
+          else {
+            const said = yield* choose(`${prefix}-${i + 1}`, "scope", titleOf(item), { why: item.why, file: item.file ?? null }, choicesFor(item), true, told);
+            choice = said ? `${said.choice}${said.text ? `: ${said.text}` : ""}` : "Save for a new run";
+            if (said && ["Fix now", "Ignore", "Save for a new run", SETUP_SKIP].includes(said.choice)) choice = said.choice;
+          }
+          if (choice === "Fix now") fixNow.push(item);
+          else if (choice === "Ignore") ignoredItems.push(item);
+          else if (choice === "Save for a new run") savedItems.push(item);
+          else if (choice !== SETUP_SKIP && !choice.startsWith(SETUP_DONE)) fixNow.push({ ...item, why: `${item.why}\nThe owner chose: ${choice}` });
+          scopeLog.push(`- ${item.summary}${item.file ? ` (${item.file})` : ""}: ${isClear(item) ? "fixed without asking (clear fix)" : choice}`);
+        }
+        if (fixNow.length > 0 && allowFix) yield* fix(`fix-${prefix}`, "problems outside the task (fix the clear ones as described; the owner chose the others)", JSON.stringify(fixNow, null, 2));
+        else if (fixNow.length > 0) savedItems.push(...fixNow);
+      });
+    // What the next reviewer or tester must not report again, and what the owner said about setup problems.
+    const knownScope = () => {
+      const lines = [...scopeLog, ...scope.map((s) => `- ${s.summary}${s.file ? ` (${s.file})` : ""}: recorded, handled later in this run`)];
+      return lines.length ? `Already recorded outside this task, with what was decided. Leave these out of \`outOfScope\`, in any wording:\n${lines.join("\n")}` : "";
+    };
+
     // The plan's risk sets the review: low gets one round; high gets a second reviewer from another vendor each round.
     const planRisk = plan.value.risk ?? "medium";
     const reviewRounds = planRisk === "low" ? Math.min(1, cfg.limits.reviewRounds) : cfg.limits.reviewRounds;
     const reviewer = (name, role, r) =>
       must(name, {
         ...newThread(role),
-        brief: brief("review", { ...planVars, round: r, branch, previous }),
+        brief: brief("review", { ...planVars, round: r, branch, previous, known: knownScope() }),
         workspace: { type: "worktree", baseRef: branch },
         returns: ReviewOut,
         timeout: "2 hours",
@@ -1176,7 +1224,10 @@ workflow(
           },
         };
       } else review = yield* reviewer(`review-${r}`, "review", r);
-      scope.push(...(review.value.outOfScope ?? []));
+      const outside = review.value.outOfScope ?? [];
+      scope.push(...outside.filter((x) => !x.setup));
+      // Asked now, so the next round and the later steps can use the answer.
+      yield* handleScope(`setup-r${r}`, outside.filter((x) => x.setup), true);
       const open = review.value.findings.filter((f) => f.severity !== "minor");
       if (review.value.verdict === "clean" || open.length === 0) break;
       const fixed = yield* fix(`fix-review-${r}`, `review round ${r}`, JSON.stringify(review.value.findings, null, 2));
@@ -1189,48 +1240,7 @@ workflow(
     // 5. Simplify, by the builder.
     if (stages.simplify) yield* maybe("simplify", { thread: buildThread, brief: brief("simplify"), returns: Summary, timeout: "1 hour" });
 
-    // 6. Out-of-scope findings from the review. A fix that is clear on its merits is made without asking and
-    // listed in the summary and the PR; one with a real trade-off goes to the owner with options. The tester's
-    // findings come after the test loop and are saved or asked about, never fixed in this run (that would ship
-    // untested code). A second report that looks like one already listed is folded into it.
-    const scopeLog = [];
-    const savedItems = [];
-    const ignoredItems = [];
-    const handleScope = (prefix, list, allowFix) =>
-      Effect.gen(function* () {
-        const items = [];
-        for (const s of list) {
-          const match = items.find((it) => sameFinding(it, s));
-          if (!match) items.push({ ...s });
-          else if (match.summary !== s.summary) match.why = `${match.why}\nAlso reported as: ${s.summary}`;
-        }
-        items.splice(MAX_SCOPE_ITEMS);
-        const fixNow = [];
-        for (const [i, item] of items.entries()) {
-          let choice;
-          if (item.clearFix && allowFix) choice = "Fix now";
-          else {
-            const offered = (item.options ?? []).length
-              ? item.options.map((o) => ({ value: o.label, description: o.description, recommended: o.recommended }))
-              : [{ value: "Save for a new run", description: "Keep it in the project's follow-ups list", recommended: true }];
-            const extra = [
-              ...(allowFix ? [{ value: "Fix now", description: "The builder fixes it on this branch before the pull request" }] : []),
-              { value: "Save for a new run", description: "Keep it in the project's follow-ups list" },
-              { value: "Ignore", description: "Drop it; later runs won't raise it again" },
-            ].filter((x) => !offered.some((o) => o.value === x.value));
-            const said = yield* choose(`${prefix}-${i + 1}`, "scope", `Outside this task: ${item.summary}`, { why: item.why, file: item.file ?? null }, [...offered, ...extra]);
-            choice = said ? `${said.choice}${said.text ? `: ${said.text}` : ""}` : "Save for a new run";
-            if (said && ["Fix now", "Ignore", "Save for a new run"].includes(said.choice)) choice = said.choice;
-          }
-          if (choice === "Fix now") fixNow.push(item);
-          else if (choice === "Ignore") ignoredItems.push(item);
-          else if (choice === "Save for a new run") savedItems.push(item);
-          else fixNow.push({ ...item, why: `${item.why}\nThe owner chose: ${choice}` });
-          scopeLog.push(`- ${item.summary}${item.file ? ` (${item.file})` : ""}: ${item.clearFix && allowFix ? "fixed without asking (clear fix)" : choice}`);
-        }
-        if (fixNow.length > 0 && allowFix) yield* fix(`fix-${prefix}`, "problems outside the task (fix the clear ones as described; the owner chose the others)", JSON.stringify(fixNow, null, 2));
-        else if (fixNow.length > 0) savedItems.push(...fixNow);
-      });
+    // 6. The review's other out-of-scope findings.
     yield* handleScope("scope", scope.splice(0), true);
 
     // 7. CodeRabbit, by the builder, before anything is pushed.
@@ -1257,7 +1267,7 @@ workflow(
     for (let t = 1; t <= cfg.limits.testRounds; t++) {
       test = yield* must(`test-${t}`, {
         ...newThread("test"),
-        brief: brief("test", { ...planVars, round: t, branch }),
+        brief: brief("test", { ...planVars, round: t, branch, known: knownScope() }),
         workspace: { type: "worktree", baseRef: branch },
         returns: TestOut,
         timeout: "3 hours",
@@ -1334,6 +1344,7 @@ workflow(
     // 13. Pull request, merge and deploy: no question unless something failed.
     let prUrl = null;
     let merged = false;
+    let prCommentNote = null; // what happened to CodeRabbit's serious comments on the pull request
     let deployed = null;
     if (stages.pr) {
       const r2 = risk ? risk.value.risk : null;
@@ -1364,11 +1375,48 @@ workflow(
         mergeIt = said?.choice === "Merge anyway";
       }
       if (mergeIt) {
-        const at = yield* pullRequests.wait("pr-checks", { project, url: prUrl }, { until: "checks", timeout: "1 hour" });
-        if (Option.isSome(at) && at.value.state === "open" && ["passing", "none"].includes(at.value.checks)) {
+        const checks = (name) => pullRequests.wait(name, { project, url: prUrl }, { until: "checks", timeout: "1 hour" });
+        const passed = (at) => Option.isSome(at) && at.value.state === "open" && ["passing", "none"].includes(at.value.checks);
+        const comments = (name) => step.try(name, { returns: Schema.Array(PrComment) }, Effect.promise(() => prComments(prUrl)));
+        let at = yield* checks("pr-checks");
+        let hold = ""; // why the owner should look before the merge
+        if (passed(at)) {
+          // The check passes even when CodeRabbit left a serious comment, so the comments are read too. The builder
+          // answers them once; a new serious one on its fix, or comments that can't be read, go to the owner.
+          const first = yield* comments("pr-comments");
+          if (first.outcome === "failed") hold = `CodeRabbit's comments on the pull request could not be read (${first.reason})`;
+          else if (first.value.length > 0) {
+            const answered = yield* must("fix-pr-comments", {
+              thread: buildThread,
+              brief: brief("fix", { label: "CodeRabbit's comments on the pull request", findings: JSON.stringify(first.value, null, 2) }) +
+                `\n\nIf you changed code, review the new commits with \`cr-review\` (as in the CodeRabbit step) and push \`${branch}\`. Merging is a later step.`,
+              returns: Summary,
+              timeout: "2 hours",
+            });
+            prCommentNote = answered.value.summary;
+            // CodeRabbit registers its check on the new commit a little after the push.
+            yield* sleep("pr-settle", "2 minutes");
+            at = yield* checks("pr-checks-2");
+            const second = yield* comments("pr-comments-2");
+            const seen = new Set(first.value.map((c) => c.id));
+            const fresh = second.outcome === "failed" ? [] : second.value.filter((c) => !seen.has(c.id));
+            if (second.outcome === "failed") hold = `CodeRabbit's comments on the fixes could not be read (${second.reason})`;
+            else if (fresh.length) hold = `CodeRabbit left ${fresh.length} new serious comments on the fixes: ${fresh.map((c) => c.url || c.file).join(", ")}`;
+          }
+        }
+        let go = passed(at);
+        if (go && hold) {
+          const said = yield* choose("merge-comments", "merge", `Merge ${branch}? ${hold}`, { pr: prUrl, why: [hold] }, [
+            { value: "Leave the PR open", description: "Recommended. Look at it first", recommended: true },
+            { value: "Merge anyway", description: "Merge and deploy now" },
+          ]);
+          go = said?.choice === "Merge anyway";
+          if (!go) notRun.push(`merge: ${hold}`);
+        } else if (!go) notRun.push(`merge: the pull request's checks are ${Option.isSome(at) ? `${at.value.state}/${at.value.checks}` : "still pending after an hour"}`);
+        if (go) {
           yield* step("merge", { returns: Schema.Void }, pullRequests.act({ project, url: prUrl }, "merge"));
           merged = true;
-        } else notRun.push(`merge: the pull request's checks are ${Option.isSome(at) ? `${at.value.state}/${at.value.checks}` : "still pending after an hour"}`);
+        }
       }
 
       // Deploy: web projects only, unless the project is marked no-deploy. The first deploy asks where it goes
@@ -1398,11 +1446,11 @@ workflow(
       }
     }
 
-    // 14. Clean up worktrees, then report what the run cost.
+    // 14. Clean up worktrees, then report how long the run took.
     if (merged) worktrees.push(build.value.worktreePath);
     if (design?.value.worktree) worktrees.push(design.value.worktree);
     yield* step.try("cleanup", { returns: Schema.Array(Schema.String) }, Effect.sync(() => cleanup(project, [...new Set(worktrees)])));
-    const usage = yield* step.try("usage", { returns: Usage }, Effect.sync(() => usageReport([...threads.entries()], setup.artifacts)));
+    const usage = yield* step.try("usage", { returns: Schema.String }, Effect.promise(() => usageReport(run.id, setup.artifacts)));
 
     return {
       branch,
@@ -1422,9 +1470,10 @@ workflow(
       memory: learned ? learned.value.summary : null,
       suggestedChecks: learned ? learned.value.suggestedChecks : [],
       pr: prUrl,
+      prComments: prCommentNote,
       merged,
       deployed,
-      cost: usage.outcome === "done" ? `$${usage.value.total} at API prices (${join(setup.artifacts, "cost.md")})` : "not reported",
+      time: usage.outcome === "done" ? usage.value : "not reported",
       artifacts: setup.artifacts,
     };
     });

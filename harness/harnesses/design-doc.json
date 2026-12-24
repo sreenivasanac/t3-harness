@@ -1,5 +1,5 @@
 {
-  "description": "Design docs (a library, API, algorithm or architecture): explore, clarifying questions, plan, decisions, plan checked by two more vendors, Plannotator review loop. No build, PR or deploy.",
+  "description": "Design docs (a library, API, algorithm or architecture): explore, clarifying questions, plan, decisions, plan checked by two other models, Plannotator review loop. No build, PR or deploy.",
   "inherits": "full",
   "stages": {
     "design": false,

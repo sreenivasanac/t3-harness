@@ -150,3 +150,22 @@ test("a nearly-out model comes after healthy ones, and counts as out after a fai
   assert.equal(knownOut({ t3Home, instanceId: "claudeAgent", model: "claude-opus-5-5", now: NOW }), LATER);
   assert.equal(knownOut({ t3Home: home({}), instanceId: "claudeAgent", model: "claude-opus-5-5", now: NOW }), null);
 });
+
+// 2026-12-23: a Codex mark with days left on it and a Fable mark from before the owner's reset both outlived the limit.
+test("a mark gives way to a T3 reading an hour newer that shows quota; otherwise it stands", () => {
+  const hoursAgo = (h) => new Date(NOW - h * 3_600_000).toISOString();
+  const out = (usedPercent, seenAt, id = "primary") => outUntil({ t3Home: home({ codex: [{ id, usedPercent, resetsAt: LATER }] }), instanceId: "codex", model: "gpt-6.3-astra", marks: [{ key: "codex/all", resetAt: LATER, seenAt }], now: NOW });
+  assert.equal(out(0, hoursAgo(2)), null);
+  assert.equal(out(0, hoursAgo(0.5)), LATER, "the reading is not newer by enough");
+  assert.equal(out(96, hoursAgo(2)), LATER, "the reading agrees that it is nearly out");
+  assert.equal(out(0, undefined), LATER, "a mark from an older workflow has no time");
+  const noWindow = outUntil({ t3Home: home({ claudeAgent: [{ id: "five_hour", usedPercent: 1, resetsAt: LATER }] }), instanceId: "claudeAgent", model: "claude-fable-5-2", marks: [{ key: "claudeAgent/fable", resetAt: LATER, seenAt: hoursAgo(2) }], now: NOW });
+  assert.equal(noWindow, LATER, "no window measures that limit");
+});
+
+test("a checker's stand-in comes from another vendor than the work it checks; the profile's own model stays", () => {
+  const t3Home = home({ antigravity: [{ id: "gemini-5h", usedPercent: 100, resetsAt: LATER }] });
+  const p = pickModel({ primary: neon, role: "review", fallbacks, exclude: ["claude-opus-5-6"], t3Home, now: NOW });
+  assert.equal(p.model.model, "gpt-6.3-astra");
+  assert.deepEqual(pickModel({ primary: fable, role: "review2", fallbacks, exclude: ["claude-opus-5-6"], t3Home, now: NOW }).model, fable);
+});

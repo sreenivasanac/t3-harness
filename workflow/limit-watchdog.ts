@@ -78,7 +78,7 @@ workflow(
       Effect.gen(function* () {
         const done = [];
         const now = Date.now();
-        const marks = (yield* store.entries(LIMITS_PREFIX, LimitMark)).map((r) => ({ key: r.key.slice(LIMITS_PREFIX.length), resetAt: r.value.resetAt }));
+        const marks = (yield* store.entries(LIMITS_PREFIX, LimitMark)).map((r) => ({ key: r.key.slice(LIMITS_PREFIX.length), resetAt: r.value.resetAt, seenAt: r.value.seenAt }));
         const swaps = new Map((yield* store.entries(SWAPPED_PREFIX, Swap)).map((r) => [r.key.slice(SWAPPED_PREFIX.length), r.value]));
         const skips = new Set((yield* store.entries(SKIP_PREFIX, Schema.Boolean)).filter((r) => r.value).map((r) => r.key.slice(SKIP_PREFIX.length)));
         const seen = new Map((yield* store.entries(SEEN_PREFIX, Schema.String)).map((r) => [r.key.slice(SEEN_PREFIX.length), r.value]));
@@ -101,7 +101,7 @@ workflow(
             // Only a new error records a limit; an old one would keep renewing it after the quota came back.
             const hit = hitDetails({ t3Home: T3_HOME, instanceId: current.instanceId, model: current.model, now });
             yield* store.entry(`${LIMITS_PREFIX}${current.instanceId}/${hit.bucket}`, LimitMark).set({ resetAt: hit.resetAt, seenAt: new Date(now).toISOString() });
-            marks.push({ key: `${current.instanceId}/${hit.bucket}`, resetAt: hit.resetAt });
+            marks.push({ key: `${current.instanceId}/${hit.bucket}`, resetAt: hit.resetAt, seenAt: new Date(now).toISOString() });
             yield* store.entry(`${SEEN_PREFIX}${id}`, Schema.String).set(at);
             resetAt = hit.resetAt;
           }
