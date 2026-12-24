@@ -1514,9 +1514,9 @@ workflow(
             // The pull request's checks register on the new commits a little after the push.
             yield* sleep(`settle-${name}`, "2 minutes");
           }
-          // With every other model out of quota the check can fall back to the builder's own model, which can't approve.
+          // With every other model out of quota the check can fall back to one that built or fixed the code, which can't approve.
           const checker = modelOfThread.get(first.thread?.threadId)?.model;
-          if (!checker || checker === lastBuilt) return leave([...notes, "Left open: no model other than the builder's was available for the check."].join("\n"));
+          if (!checker || builtWith.has(checker)) return leave([...notes, "Left open: no model that had no part in the code was available for the check."].join("\n"));
           return { choice: last.value.verdict === "merge" ? MERGE_ANYWAY : LEAVE_OPEN, note: notes.join("\n") };
         });
       const mergeOptions = [
