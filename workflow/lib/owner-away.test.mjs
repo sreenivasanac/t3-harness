@@ -55,3 +55,29 @@ test("the list shows what was taken and every option that was not", () => {
   for (const part of ["- Pull request: merged\n", "How it was decided:\n     - one\n     - two\n"]) assert.ok(noted.includes(part), part);
   assert.match(decisionsList([decision({ question: "Q", step: "s", by: "b", picked: "own judgement", options: [] })]), /none were given/);
 });
+
+test("decisions are ranked high -> medium -> low risk, preserving order within each tier", () => {
+  const opts = [{ label: "A", description: "a" }];
+  const items = [
+    decision({ question: "Clarify 1", step: "clarify-1", by: "night", picked: "A", options: opts }),
+    decision({ question: "Approve plan", step: "approve-v1", by: "night", picked: "A", options: opts }),
+    decision({ question: "Merge PR", step: "merge-anyway", by: "night", picked: "A", options: opts }),
+    decision({ question: "Triage", step: "triage-pick", by: "night", picked: "A", options: opts }),
+    decision({ question: "Deploy first", step: "deploy-first", by: "night", picked: "A", options: opts }),
+    decision({ question: "Decide 1", step: "decide-v1", by: "night", picked: "A", options: opts }),
+  ];
+  const text = decisionsList(items);
+  const pos = (label) => {
+    const idx = text.indexOf(label);
+    assert.ok(idx >= 0, `missing label: ${label}`);
+    return idx;
+  };
+  assert.ok(pos("[HIGH RISK] Merge PR") < pos("[HIGH RISK] Deploy first"));
+  assert.ok(pos("[HIGH RISK] Deploy first") < pos("Approve plan"));
+  assert.ok(pos("Approve plan") < pos("Decide 1"));
+  assert.ok(pos("Decide 1") < pos("Clarify 1"));
+  assert.ok(pos("Clarify 1") < pos("Triage"));
+  // Inherited property names must not be accepted as valid risk overrides.
+  const ctor = decision({ question: "Bad risk", step: "merge-anyway", by: "night", picked: "A", options: opts, risk: "constructor" });
+  assert.equal(ctor.risk, "high");
+});

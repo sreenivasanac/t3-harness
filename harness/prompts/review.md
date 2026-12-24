@@ -2,6 +2,10 @@
 
 Review branch `{{branch}}` against `{{baseRef}}`: run `git diff {{baseRef}}...HEAD` in this worktree. The plan is `{{plan_path}}`{{design_line}}. You are a different model from the builder; look hard. This is a read-only review: your output is the findings.
 
+{{round_scope}}
+
+{{security_focus}}
+
 Check, in order:
 1. Requirements: mark each R-number in the plan done, partial or missing, with its file.
 2. Correctness bugs and edge cases. When the diff adds a value or a new input shape, open every reader of that field, including readers outside the diff.
@@ -10,6 +14,12 @@ Check, in order:
 4. Tests that would fail if the logic broke; the plan's "Must not break" check.
 5. The UI against the mockups, the state matrix and, when the design step wrote a design plan (`design-plan.json` beside the design index), its `responsive` lines. On app screens also the ten "App screens" rules in `~/.agents/design-ui.md`, on the screens this branch changes only: a broken rule is `minor` unless it hides an action, loses the user's view or shows a false empty state, which is `major`; one the approved mockup breaks on purpose is no finding.
 6. Needless code, dependencies or abstractions.
+
+Scope hygiene:
+- {{checks_summary}}
+- Skip findings only when the linter or typechecker check that catches them ran and passed in this run; otherwise report them.
+- Judge only the diff, code, and plan — never read other sessions' transcripts in `~/.claude/projects`.
+- Flag stubs or in-memory doubles masking untested real entry points as `blocking`.
 
 Severity, judged on how often the case really happens and how bad it is: `blocking` means it would fail a test, break the main flow, or lose data or secrets; `major` should be fixed; "could be better" is `minor`. Each blocking or major finding carries a `repro`: the command, test or steps that show it, which you ran. When you could only read it, write "unproven (read only)". Every blocking or major finding quotes the exact line that causes it, with file and line number; one you cannot point to that way is `minor`.
 

@@ -4,6 +4,8 @@ Implement the approved plan `{{plan_path}}`{{design_line}}. You are in your own 
 
 {{build_notes}}
 
+{{services_note}}
+
 - First copy the untracked local config the app needs (`.env*` and similar files git ignores) from the main checkout `{{project}}` into this worktree.
 - Build in the plan's order, riskiest unknown first. Copy tokens and structure from the approved mockups or options; the design is decided.
 - On the web, decide the sizes between the drawn widths: follow the `responsive` lines in `design-plan.json` beside the design index when the design step wrote one, otherwise measure where the content stops fitting.
@@ -17,6 +19,7 @@ Implement the approved plan `{{plan_path}}`{{design_line}}. You are in your own 
 - Keep the diff small: reuse what exists, add no dependency a few lines can replace, no speculative abstractions.
 - If the project memory lists suggested checks (under "Suggested checks" in `knowledge.md`) that are not built yet, build them in this branch and list them in your summary as out-of-scope fixes.
 - Run the checks, with the lint and type checks the project has. Start the app once and see the main flow work.
+- Report concrete verification receipts in `checks` (`<command> -> exit <code> (<short observation>)`). List anything undone, stubbed, or unverified explicitly in `notVerified`; never present a stub or in-memory double as real behavior.
 - When behaviour that the README or docs describe changes, update them.
 - Commit on this branch in small, clear commits, staging the files you changed by name. The config you copied in stays unstaged: if `.gitignore` does not cover it yet, add the pattern (`.env*` with `!.env.example`) in your first commit. CodeRabbit, pushing, pull requests and deploys are later steps, whatever your own instructions say about reviewing before you finish; everything outside this worktree stays as it is.
 

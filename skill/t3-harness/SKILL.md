@@ -26,7 +26,7 @@ The project must be a T3 project (`t3 project add <path>` if not). Use an absolu
 t3 workflow start harness --input '{"project":"/abs/path","task":"<what to build>"}' --key <project>-<short-slug>-<yyyymmdd-hhmm>
 ```
 
-Without a `harness` in the input or the project's `.t3/harness.json`, the run starts with **triage**: a cheap model picks a preset (`full`, `quick`, `design-doc` for a written design with no build, `setup` for tool setup with no PR) and the stages to drop, and shows one card, `triage-pick` ("Run <preset>", another preset, or Stop). `"stages": { "triage": false }` in a harness turns it off.
+Without a `harness` in the input or the project's `.t3/harness.json`, the run starts with **triage**: a cheap model picks a preset (`full`, `quick`, `bug` for repro-first bug fixes with review/PR, `design-doc` for a written design with no build, `setup` for tool setup with no PR) and the stages to drop, and shows one card, `triage-pick` ("Run <preset>", another preset, or Stop). `"stages": { "triage": false }` in a harness turns it off.
 
 **From an orchestrator thread** (a thread that starts runs and waits for them), pass `"notifyThread": "<this thread's id>"` in the input. The harness then messages that thread when the run asks the owner something, waits for quota, or ends. Several questions asked together come as one message with their options (put them to the owner all at once; the cards then open one after another). Model swaps are not messaged; they are in the run's result. End your turn and wait for those messages; don't poll with timers or schedules. If you need a safety net, check `t3 workflow show <run>` no more than once an hour. A question the harness reports is the owner's to answer, unless the owner told you to answer.
 
@@ -71,7 +71,7 @@ A step's model in the profile is the first choice. When a model hits a usage lim
   - After a model's own stand-ins comes the wide pool in `anyModel` (strongest first, on the Claude subscription, Antigravity and Codex), so a step waits only when every approved account is out.
   - Checker roles (review, review2, polish, test, risk, plan checks) may also use any model in `checkers`. They never use the model that finished the build (or plan) they check; the other models that helped build it are used only when nothing else has quota. Among stand-ins, one from another vendor than the work it checks goes first.
   - A stand-in keeps the step's effort.
-- **Helper code:** `~/.t3/workflows/lib/` (`model-limits`, `t3-cli`, `findings`, `run-report`, `owner-away`). `install.sh` stamps the workflows' imports with a hash of the helpers, so a changed helper loads without restarting T3 Code.
+- **Helper code:** `~/.t3/workflows/lib/` (`model-limits`, `t3-cli`, `findings`, `run-report`, `owner-away`, `guards`). `install.sh` stamps the workflows' imports with a hash of the helpers, so a changed helper loads without restarting T3 Code.
 
 ## Harness Console
 

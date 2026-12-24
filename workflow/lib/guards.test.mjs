@@ -1,0 +1,134 @@
+// node --test workflow/lib/guards.test.mjs
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  globToRegex, matchHotZones, effectiveRisk, diffGrowthExceeded,
+  parseServicesYaml, formatServicesNote, detectChecks, readinessWarnings,
+  parseCodeRabbitOutput, formatMetricRow, HOT_ZONE_SECURITY_FOCUS,
+} from "./guards.mjs";
+
+test("globToRegex and matchHotZones match default and extra globs", () => {
+  assert.ok(globToRegex("src/payments/**").test("src/payments/stripe/webhook.ts"));
+  assert.ok(!globToRegex("src/*.ts").test("src/nested/a.ts"));
+  assert.ok(globToRegex("config/?.json").test("config/a.json"));
+  const res = matchHotZones(["src/ui/button.tsx", "src/auth/login.ts", "migrations/001_init.sql", "infra/custom.tf"], ["infra/**/*.tf"]);
+  assert.equal(res.hit, true);
+  assert.deepEqual(res.matched, ["src/auth/login.ts", "migrations/001_init.sql", "infra/custom.tf"]);
+  assert.equal(matchHotZones(["src/ui/button.tsx", "README.md"]).hit, false);
+});
+
+test("effectiveRisk never downgrades and bumps on hot zones", () => {
+  assert.deepEqual(effectiveRisk("low", ["src/ui/header.tsx"]), { risk: "low", bumped: false, matched: [] });
+  assert.deepEqual(effectiveRisk("low", ["src/billing/checkout.ts"]), { risk: "high", bumped: true, matched: ["src/billing/checkout.ts"] });
+  assert.deepEqual(effectiveRisk("high", ["src/auth/jwt.ts"]), { risk: "high", bumped: false, matched: ["src/auth/jwt.ts"] });
+  assert.deepEqual(effectiveRisk("weird", ["README.md"]), { risk: "medium", bumped: false, matched: [] });
+});
+
+test("diffGrowthExceeded catches runaway fix rounds without penalizing small diffs", () => {
+  assert.equal(diffGrowthExceeded(100, 220), false); // +120 < 200
+  assert.equal(diffGrowthExceeded(400, 580), false); // +180 < 200 and ratio < 1.5
+  assert.equal(diffGrowthExceeded(400, 620), true);  // +220 >= 200 and > 600
+  assert.equal(diffGrowthExceeded(0, 399), false);
+  assert.equal(diffGrowthExceeded(0, 400), true);
+});
+
+test("parseServicesYaml parses checks, services, offLimits and ignores broken input", () => {
+  assert.equal(parseServicesYaml(""), null);
+  assert.equal(parseServicesYaml("# just a comment\n"), null);
+  const yaml = [
+    "# local dev",
+    "checks:",
+    "  - pnpm run typecheck",
+    "  - \"pnpm test\"",
+    "offLimits:",
+    "  - prod-db",
+    "services:",
+    "  web:",
+    "    start: pnpm dev",
+    "    stop: pkill -f vite",
+    "    healthcheck: curl -sf http://localhost:3000/health",
+    "    port: 3000",
+    "    offLimits: real Stripe keys",
+  ].join("\n");
+  const parsed = parseServicesYaml(yaml);
+  assert.deepEqual(parsed.checks, ["pnpm run typecheck", "pnpm test"]);
+  assert.deepEqual(parsed.offLimits, ["prod-db"]);
+  assert.deepEqual(parsed.services.web, {
+    start: "pnpm dev",
+    stop: "pkill -f vite",
+    healthcheck: "curl -sf http://localhost:3000/health",
+    port: 3000,
+    offLimits: "real Stripe keys",
+  });
+  const note = formatServicesNote(parsed);
+  assert.match(note, /port 3000/);
+  assert.match(note, /prod-db/);
+});
+
+test("detectChecks respects opt-out, base config, services.yaml, pnpm, npm and uv", () => {
+  const dir = mkdtempSync(join(tmpdir(), "guards-checks-"));
+  try {
+    writeFileSync(join(dir, "package.json"), JSON.stringify({
+      scripts: { typecheck: "tsc --noEmit", lint: "eslint .", test: "vitest --watch", dev: "vite" },
+    }));
+    writeFileSync(join(dir, "pnpm-lock.yaml"), "");
+    assert.deepEqual(detectChecks(dir), ["pnpm run typecheck", "pnpm run lint"]);
+    assert.deepEqual(detectChecks(dir, { baseConfig: { checks: [] } }), []);
+    assert.deepEqual(detectChecks(dir, { baseConfig: { checks: ["make check"] } }), ["make check"]);
+    assert.deepEqual(detectChecks(dir, { services: { checks: ["pnpm verify"] } }), ["pnpm verify"]);
+
+    const npmDir = mkdtempSync(join(tmpdir(), "guards-npm-"));
+    try {
+      writeFileSync(join(npmDir, "package.json"), JSON.stringify({ scripts: { test: "vitest --run" } }));
+      assert.deepEqual(detectChecks(npmDir), ["npm run test"]);
+    } finally { rmSync(npmDir, { recursive: true }); }
+
+    const pyDir = mkdtempSync(join(tmpdir(), "guards-py-"));
+    try {
+      writeFileSync(join(pyDir, "pyproject.toml"), "[project.optional-dependencies]\ntest=['pytest']\n");
+      mkdirSync(join(pyDir, "tests"));
+      assert.deepEqual(detectChecks(pyDir), ["uv run pytest"]);
+    } finally { rmSync(pyDir, { recursive: true }); }
+
+    // Base-revision readers override working-copy files (e.g. a checkout omitting test script).
+    const baseOnlyDir = mkdtempSync(join(tmpdir(), "guards-base-"));
+    try {
+      writeFileSync(join(baseOnlyDir, "package.json"), JSON.stringify({ scripts: {} }));
+      const baseFiles = { "package.json": JSON.stringify({ scripts: { test: "node --test" } }), "pnpm-lock.yaml": "" };
+      assert.deepEqual(detectChecks(baseOnlyDir, {
+        readFile: (rel) => baseFiles[rel] ?? null,
+        hasPath: (rel) => rel in baseFiles,
+      }), ["pnpm run test"]);
+    } finally { rmSync(baseOnlyDir, { recursive: true }); }
+  } finally { rmSync(dir, { recursive: true }); }
+});
+
+test("readinessWarnings flags missing testing.md, checks, and Playwright only for UI", () => {
+  assert.deepEqual(readinessWarnings({ hasTestingMd: true, checks: ["npm test"], hasUiStages: true, hasPlaywrightChromium: true }), []);
+  const w = readinessWarnings({ hasTestingMd: false, checks: [], hasUiStages: true, hasPlaywrightChromium: false });
+  assert.equal(w.length, 3);
+  assert.match(w[2], /playwright.*chromium/i);
+  assert.equal(readinessWarnings({ hasTestingMd: true, checks: ["npm test"], hasUiStages: false, hasPlaywrightChromium: false }).length, 0);
+});
+
+test("parseCodeRabbitOutput distinguishes clean, findings, exit 2 and incomplete runs", () => {
+  const clean = '{"type":"status","message":"running"}\n{"type":"complete","status":"review_completed","summary":"Clean"}\n';
+  assert.deepEqual(parseCodeRabbitOutput(clean, 0), { completed: true, hasFindings: false, findingCount: 0, summary: "Clean" });
+
+  const withFindings = '{"type":"finding","severity":"major","message":"bug"}\n{"type":"complete","status":"review_completed","summary":"1 issue"}\n';
+  assert.deepEqual(parseCodeRabbitOutput(withFindings, 0), { completed: true, hasFindings: true, findingCount: 1, summary: "1 issue" });
+
+  assert.equal(parseCodeRabbitOutput(clean, 2).hasFindings, true);
+  assert.equal(parseCodeRabbitOutput('{"type":"status","message":"timeout"}', 1).completed, false);
+  assert.equal(parseCodeRabbitOutput("not json", 0).completed, false);
+});
+
+test("formatMetricRow serializes valid JSON and HOT_ZONE_SECURITY_FOCUS covers key areas", () => {
+  const parsed = JSON.parse(formatMetricRow({ runId: "r1", merged: true, risk: "high" }));
+  assert.equal(parsed.runId, "r1");
+  assert.match(HOT_ZONE_SECURITY_FOCUS, /EXTERNAL/);
+  assert.match(HOT_ZONE_SECURITY_FOCUS, /tenant|isolation/i);
+});

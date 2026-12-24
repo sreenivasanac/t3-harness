@@ -12,7 +12,8 @@ Sort the task into one type ({{task_types}}) and pick the preset for it:
 - `redesign`: a new look or flow for existing screens. Preset `full`.
 - `library-design`: designing a library, an API, an algorithm or an architecture, where the written design is what the owner wants to review before any code. Preset `design-doc`.
 - `setup`: installing, configuring or evaluating tools, services, CLIs, MCP servers, agent settings or dotfiles. Preset `setup`.
-- `small-fix`: a bug fix, a copy or config change, or a change of a few files with a clear answer. Preset `quick`.
+- `bug-fix`: a reported bug, regression, crash or broken flow that needs reproduction and a PR. Preset `bug`.
+- `small-fix`: a tiny local copy, config or 1-2 file tweak that stays on a local branch (no PR). Preset `quick`.
 
 The presets on this machine:
 {{presets}}
