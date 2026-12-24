@@ -22,7 +22,8 @@
 // Away mode for runs already going: `t3 workflow store set harness/away true` (back: `store set harness/away false`).
 // Every later question then takes its recommended option.
 // Night hours (10 PM to 8 AM in California; ~/.t3/harness/quiet-hours.json changes them) do the same by the clock. A
-// question still open when the night starts takes its recommended option then. Only a first deploy waits for the owner.
+// question still open when the night starts takes its recommended option then. A merge the harness has doubts about goes
+// to a second model at night (mergecheck.md), which leans towards merging.
 // Every answer taken this way is listed with the options not taken: decidedForYou in the run's result,
 // decided-for-you.md in the run folder, and the message to notifyThread when the run ends.
 import { readFileSync, writeFileSync, existsSync, mkdirSync, appendFileSync, readdirSync, copyFileSync, openSync } from "node:fs";
@@ -50,7 +51,7 @@ const SETTINGS_FILE = "settings.json";
 // questions with checkboxes, side-by-side mockups and inline plan review.
 const CONSOLE_URL = `http://127.0.0.1:${globalThis.process?.env?.HARNESS_CONSOLE_PORT ?? 4317}/#inbox`;
 const CONSOLE_LINK = [{ label: "Open in Harness Console", url: CONSOLE_URL }];
-const PROMPTS = ["common", "triage", "explore", "clarify", "plan", "plancheck", "design", "build", "review", "fix", "simplify", "polish", "test", "verify", "coderabbit", "risk", "pr", "deploy", "learn"];
+const PROMPTS = ["common", "triage", "explore", "clarify", "plan", "plancheck", "design", "build", "review", "fix", "simplify", "polish", "test", "verify", "coderabbit", "risk", "pr", "mergecheck", "deploy", "learn"];
 // Roles every profile must have, and the role whose model a missing optional one borrows.
 const ROLES = ["explore", "plan", "design", "build", "review", "test"];
 // review2: the second reviewer on high-risk plans, from the risk scorer's vendor unless a profile names one.
@@ -98,6 +99,13 @@ const REPORT_FILE = "time-and-tokens.md";
 // Every question the harness answered for the owner, in its run folder, and the most of it one message carries.
 const DECIDED_FILE = "decided-for-you.md";
 const DECIDED_MESSAGE_MAX = 12000;
+// The two answers to a merge the harness has doubts about.
+const LEAVE_OPEN = "Leave the PR open";
+const MERGE_ANYWAY = "Merge anyway";
+// Added to the fix brief once the branch has a pull request.
+const PUSH_FIXES =
+  "\n\nIf you changed code, review the new commits with `cr-review` (as in the CodeRabbit step) and push the pull request's branch. Merging is a later step. " +
+  "Also return `blockers`: how many of these comments are right and still unfixed (one you judged wrong is not a blocker; say why in the summary).";
 // Added to the choices for a setup problem (a missing key, a service that is down): carry on, nothing to build.
 const SETUP_SKIP = "Carry on without it";
 const SETUP_DONE = "I fixed it";
@@ -496,6 +504,13 @@ const SaveOut = Schema.Struct({ saved: Schema.Number, file: Schema.String });
 const Summary = Schema.Struct({ summary: Schema.String });
 const CodeRabbitOut = Schema.Struct({ summary: Schema.String, blockers: Schema.Number });
 const LearnOut = Schema.Struct({ summary: Schema.String, suggestedChecks: Schema.Array(Schema.String) });
+// The second opinion on a merge the harness has doubts about, taken at night.
+const MergeCheckOut = Schema.Struct({
+  verdict: Schema.Literals(["merge", "hold"]),
+  summary: Schema.String,
+  findings: Schema.Array(Schema.Struct({ file: Schema.String, problem: Schema.String, fix: Schema.String })),
+  worktree: Schema.optional(Schema.String),
+});
 const PrOut = Schema.Struct({ url: Schema.String, trackedSecrets: Schema.Array(Schema.String) });
 const DeployOut = Schema.Struct({ status: Schema.Literals(["live", "failed"]), url: Schema.String, summary: Schema.String });
 const PrComment = Schema.Struct({ id: Schema.String, severity: Schema.String, file: Schema.String, line: Schema.NullOr(Schema.Number), url: Schema.String, body: Schema.String });
@@ -819,7 +834,8 @@ workflow(
     const ownerMode = (name) => step(`away-${name}`, { returns: OwnerMode }, Effect.map(AWAY.get, (v) => {
       const now = new Date();
       const night = quietAt(readQuietHours(HARNESS_HOME), now);
-      const by = autopilot ? "autopilot" : Option.isSome(v) && v.value === true ? "away mode" : night.quiet ? "night hours" : null;
+      // The night comes first: it may decide what autopilot and away mode pass over (a first deploy, a merge).
+      const by = night.quiet ? "night hours" : autopilot ? "autopilot" : Option.isSome(v) && v.value === true ? "away mode" : null;
       return { by, openMinutes: night.openMinutes, time: night.time, at: now.toISOString() };
     }));
     // Lists an answer the harness took, and rewrites the run folder's list, so a run that stops early has one too.
@@ -842,14 +858,14 @@ workflow(
     // Every question goes through here. Returns { by, time } when the harness must answer it, or { answer }, an Option
     // that is None when someone closed the card unanswered. An open card gives up when the night starts, and the loop
     // then sees the night. A Mac that slept through the night gives up in the morning instead, and asks again.
-    // `about` is added to the message for the notify thread. `needsOwner`: the night leaves the card open; autopilot and away mode still pass it over.
-    const askOwner = (name, card, { told = false, needsOwner = false, about = "" } = {}) =>
+    // `about` is added to the message for the notify thread.
+    const askOwner = (name, card, { told = false, about = "" } = {}) =>
       Effect.gen(function* () {
         for (let i = 1; ; i++) {
           const key = i === 1 ? name : `${name}~${i}`;
           const mode = yield* ownerMode(key);
-          if (mode.by && !(needsOwner && mode.by === "night hours")) return { by: mode.by, time: mode.time };
-          const minutes = needsOwner ? null : mode.openMinutes;
+          if (mode.by) return { by: mode.by, time: mode.time };
+          const minutes = mode.openMinutes;
           if (!told || i > 1) yield* tellAsk(key, `"${card.title}"${about}.${minutes ? " Unanswered when the night hours start, it takes its recommended option." : ""}`);
           const answer = yield* ask(key, { ...card, links: CONSOLE_LINK, ...(minutes ? { timeout: `${minutes} minutes` } : {}) });
           if (Option.isSome(answer) || !minutes) return { answer };
@@ -883,20 +899,21 @@ workflow(
         return `- ${q.question}\n  Owner: ${said}`;
       });
     // A choice question: { choice, text } with the owner's pick (and any note), the recommended option when the
-    // owner is away, or null on no answer. `needsOwner` waits through the night, and returns null in away mode or on
-    // autopilot instead of deciding.
-    const choose = (name, kind, titleText, data, options, { told = false, needsOwner = false } = {}) =>
+    // owner is away, or null on no answer. `nightOnly`: away mode and autopilot return null instead of deciding.
+    // `atNight` decides in place of the recommended option at night: an Effect of { choice, note }.
+    const choose = (name, kind, titleText, data, options, { told = false, nightOnly = false, atNight = null } = {}) =>
       Effect.gen(function* () {
         const { by, time, answer } = yield* askOwner(name, {
           kind, title: titleText.slice(0, 200), data,
           choices: options.map(({ value, description, requireReason }) => ({ value, description, ...(requireReason ? { requireReason } : {}) })),
-        }, { told, needsOwner });
+        }, { told });
         if (by) {
-          if (needsOwner) return null;
-          const rec = options.find((o) => o.recommended) ?? options[0];
+          if (nightOnly && by !== "night hours") return null;
+          const own = atNight && by === "night hours" ? yield* atNight : null;
+          const picked = own?.choice ?? (options.find((o) => o.recommended) ?? options[0]).value;
           const why = Array.isArray(data.why) ? data.why.join("; ") : data.why;
-          yield* decided({ question: titleText, why, step: name, by, time, picked: rec.value, options: options.map((o) => ({ label: o.value, description: o.description })) });
-          return { choice: rec.value, text: "" };
+          yield* decided({ question: titleText, why, step: name, by, time, picked, note: own?.note, options: options.map((o) => ({ label: o.value, description: o.description })) });
+          return { choice: picked, text: "" };
         }
         return Option.isNone(answer) ? null : { choice: answer.value.choice, text: answer.value.reason ?? "" };
       });
@@ -1456,13 +1473,58 @@ workflow(
         r2 && r2.verdict === "Block" ? `the risk check says Block: ${r2.summary}` : "",
         unchecked.length ? `${unchecked.length} fixes from a last round were not re-checked` : "",
       ].filter(Boolean);
+      // At night a model from another vendor weighs the doubts, the builder answers what it found, and it looks once
+      // more. Secrets in git, or a step that could not finish, leave the pull request open.
+      const secondOpinion = (name, doubts) =>
+        Effect.gen(function* () {
+          const leave = (note) => ({ choice: LEAVE_OPEN, note });
+          if (pr.value.trackedSecrets.length) return leave("Not sent to a second model: secret files in git always wait for you.");
+          const first = yield* maybe(`review-${name}`, {
+            ...newThread("review"),
+            brief: brief("mergecheck", { ...planVars, branch, pr: prUrl, why: doubts.map((d) => `- ${d}`).join("\n"), results }),
+            workspace: { type: "worktree", baseRef: branch },
+            returns: MergeCheckOut,
+            timeout: "2 hours",
+          });
+          if (!first) return leave("The second model could not finish its check.");
+          let last = first;
+          const found = first.value.findings;
+          const notes = [`Second model (${modelOfThread.get(first.thread?.threadId)?.model ?? "unknown"}): ${first.value.verdict}. ${first.value.summary}`];
+          if (found.length > 0) {
+            notes.push(`It asked for: ${found.map((f) => `${f.problem} (${f.file})`).join("; ")}`);
+            const fixed = yield* maybe(`fix-${name}`, {
+              thread: buildThread,
+              brief: brief("fix", { label: "a second opinion before the merge", findings: JSON.stringify(found, null, 2) }) + PUSH_FIXES,
+              returns: CodeRabbitOut,
+              timeout: "2 hours",
+            });
+            if (!fixed) return leave([...notes, "The builder could not finish the changes."].join("\n"));
+            notes.push(`Builder: ${fixed.value.summary}`);
+            const again = yield* maybe(`review-${name}-again`, {
+              thread: first.thread,
+              brief:
+                `The builder's answer to your findings:\n${fixed.value.summary}\n\nMove this worktree to the new commits (\`git checkout --detach ${branch}\`), ` +
+                "check each fix, and judge each finding the builder left on its merits. Then give the final verdict by the same rules. There is no further fix round: in `findings`, list only what is still open.",
+              returns: MergeCheckOut,
+              timeout: "1 hour",
+            });
+            if (!again) return leave([...notes, "The second model could not check the changes."].join("\n"));
+            last = again;
+            notes.push(`Second model, after the changes: ${last.value.verdict}. ${last.value.summary}`);
+            // The pull request's checks register on the new commits a little after the push.
+            yield* sleep(`settle-${name}`, "2 minutes");
+          }
+          return { choice: last.value.verdict === "merge" ? MERGE_ANYWAY : LEAVE_OPEN, note: notes.join("\n") };
+        });
+      const mergeOptions = [
+        { value: LEAVE_OPEN, description: "Recommended. Look at it first", recommended: true },
+        { value: MERGE_ANYWAY, description: "Merge and deploy now" },
+      ];
       let mergeIt = stages.merge && /^https?:\/\//.test(prUrl);
       if (mergeIt && why.length) {
-        const said = yield* choose("merge-anyway", "merge", `Merge ${branch}? ${why.join("; ")}`, { pr: prUrl, why }, [
-          { value: "Leave the PR open", description: "Recommended. Look at it first", recommended: true },
-          { value: "Merge anyway", description: "Merge and deploy now" },
-        ]);
-        mergeIt = said?.choice === "Merge anyway";
+        const said = yield* choose("merge-anyway", "merge", `Merge ${branch}? ${why.join("; ")}`, { pr: prUrl, why }, mergeOptions, { atNight: secondOpinion("merge-anyway", why) });
+        mergeIt = said?.choice === MERGE_ANYWAY;
+        if (!mergeIt) notRun.push(`merge: left open (${why.join("; ")})`);
       }
       if (mergeIt) {
         const checks = (name) => pullRequests.wait(name, { project, url: prUrl }, { until: "checks", timeout: "1 hour" });
@@ -1479,8 +1541,7 @@ workflow(
             const answered = yield* must("fix-pr-comments", {
               thread: buildThread,
               brief: brief("fix", { label: "CodeRabbit's comments on the pull request", findings: JSON.stringify(first.value, null, 2) }) +
-                `\n\nIf you changed code, review the new commits with \`cr-review\` (as in the CodeRabbit step) and push \`${branch}\`. Merging is a later step. ` +
-                "Also return `blockers`: how many of these comments are right and still unfixed (one you judged wrong is not a blocker; say why in the summary).",
+                PUSH_FIXES,
               returns: CodeRabbitOut,
               timeout: "2 hours",
             });
@@ -1498,11 +1559,8 @@ workflow(
         }
         let go = passed(at);
         if (go && hold) {
-          const said = yield* choose("merge-comments", "merge", `Merge ${branch}? ${hold}`, { pr: prUrl, why: [hold] }, [
-            { value: "Leave the PR open", description: "Recommended. Look at it first", recommended: true },
-            { value: "Merge anyway", description: "Merge and deploy now" },
-          ]);
-          go = said?.choice === "Merge anyway";
+          const said = yield* choose("merge-comments", "merge", `Merge ${branch}? ${hold}`, { pr: prUrl, why: [hold] }, mergeOptions, { atNight: secondOpinion("merge-comments", [hold]) });
+          go = said?.choice === MERGE_ANYWAY;
           if (!go) notRun.push(`merge: ${hold}`);
           else {
             // The question may have been open for hours: only a pull request whose checks still pass is merged.
@@ -1528,7 +1586,7 @@ workflow(
             { value: `Behind a login at ${setup.name}.${SUBDOMAIN_ROOT}`, description: "Only people with the login get in" },
             { value: "Other address", description: "Name the subdomain and public or login", requireReason: true },
             { value: "Don't deploy this project", description: "Stop after merge, now and in later runs" },
-          ], { needsOwner: true });
+          ], { nightOnly: true });
           if (said === null) notRun.push("deploy: a first deploy needs the owner's answer (it adds a DNS record), and the owner was away or did not answer");
           else if (said.choice.startsWith("Don't deploy")) yield* step("deploy-off", { returns: SaveOut }, Effect.sync(() => saveSetting(setup.memory, "deploy", false)));
           else {
@@ -1549,6 +1607,15 @@ workflow(
     if (design?.value.worktree) worktrees.push(design.value.worktree);
     yield* step.try("cleanup", { returns: Schema.Array(Schema.String) }, Effect.sync(() => cleanup(project, [...new Set(worktrees)])));
     const usage = yield* step.try("usage", { returns: Schema.String }, Effect.promise(() => usageReport(run.id, setup.artifacts)));
+    // The list opens with how the run came out: a merge decided at night can still stop on a failed check.
+    if (decidedForYou.length) {
+      const outcome = [
+        prUrl && `Pull request: ${merged ? "merged" : "not merged"}, ${prUrl}`,
+        deployed && `Deploy: ${deployed.status}, ${deployed.url}`,
+        notRun.length && `Not done: ${notRun.join("; ")}`,
+      ].filter(Boolean);
+      yield* step.try("decided-outcome", { returns: Schema.Void }, Effect.sync(() => writeFileSync(join(setup.artifacts, DECIDED_FILE), decisionsList(decidedForYou, outcome))));
+    }
 
     return {
       branch,

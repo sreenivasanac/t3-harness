@@ -38,14 +38,14 @@ Optional input: `"harness": "quick"` (else the project's `.t3/harness.json`, els
 - Clarifying questions (`clarify-N`, after explore), decision cards, mockup option picks (`variant-vV-N`), plan approval, a blocked tester's questions (`test-question-N`), out-of-scope findings (`scope-N`: Save for a new run / Fix now / Ignore), setup problems a reviewer hit (`setup-rR-N`, asked right after that round), serious CodeRabbit comments left after one fix round (`merge-comments`) and the PR question appear under **Needs you** (web, desktop and phone) or `t3 workflow questions`. Answer in the app, or `t3 workflow signal '{"choice":"Approve"}' --run <run> --wait <name>`; "Revise", "Other" and "Several" (multi-select questions: name the options that apply) need a reason: `'{"choice":"Revise","reason":"..."}'`. `stages.clarify` turns the clarifying step on or off.
 - A failed or timed-out agent step pauses the run: open its thread, fix the cause, then `t3 workflow resume <run>`.
 
-- **Night hours (10 PM to 8 AM in California):** questions, plan approval included, take their recommended option instead of waiting, and one left open in the evening does so at 10 PM (or half an hour after it was asked, if that is later). Only `deploy-first` waits for the owner. Change or switch them off in `~/.t3/harness/quiet-hours.json` (`from`, `to`, `timeZone`, `"off": true`).
+- **Night hours (10 PM to 8 AM in California):** questions, plan approval included, take their recommended option instead of waiting, and one left open in the evening does so at 10 PM (or half an hour after it was asked, if that is later). A first deploy goes ahead at its recommended address. A doubtful merge gets a second opinion from a model other than the builder (`review-merge-anyway`, prompt `mergecheck.md`), which leans towards merging; secrets in git always wait for the owner. Change or switch them off in `~/.t3/harness/quiet-hours.json` (`from`, `to`, `timeZone`, `"off": true`).
 - **What was decided for the owner:** the run's result (`decidedForYou`), `decided-for-you.md` in the run folder, and the end message to `notifyThread` list each question with the option taken and the options not taken. Show the owner that list in full in your final report, don't summarise it away.
 
 ## Stages added in version 5
 
 - `stages.planCheck`: a second model (`roles.planReview`, else the review role) checks each plan version before the owner sees it.
 - `stages.memory`: a last step updates `<project>/.t3/harness/memory/` (`knowledge.md`, `testing.md`, `preferences.md`); every step reads that folder first.
-- `"autopilot": true` in a harness file, or in a run's input, answers every question except `deploy-first` with the recommended option and approves the plan unasked. The run's result lists what was auto-answered.
+- `"autopilot": true` in a harness file, or in a run's input, answers every question except `deploy-first` (which only the night answers) with the recommended option and approves the plan unasked. The run's result lists what was auto-answered.
 - The PR question shows a risk score; the description the risk step wrote is `pr-description.md` in the run folder. Findings saved for later are in `<project>/.t3/harness/follow-ups.json`.
 
 ## Usage limits (5-hour and weekly)

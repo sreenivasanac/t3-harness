@@ -14,7 +14,7 @@ export const NEW_STAGES = ["triage", "build"];
 export const LIMITS = ["planVersions", "reviewRounds", "testRounds", "testQuestions", "laterQuestions", "planCheckers"];
 const OPTIONAL_LIMITS = ["laterQuestions", "planCheckers"];
 export const DESIGN_IN = ["html", "paper"];
-export const PROMPTS = ["common", "triage", "explore", "clarify", "plan", "plancheck", "design", "build", "review", "fix", "simplify", "polish", "test", "verify", "coderabbit", "risk", "pr", "deploy", "learn"];
+export const PROMPTS = ["common", "triage", "explore", "clarify", "plan", "plancheck", "design", "build", "review", "fix", "simplify", "polish", "test", "verify", "coderabbit", "risk", "pr", "mergecheck", "deploy", "learn"];
 // T3 caps nothing we know of, but a huge reason is unreadable on a question card; the full text is saved beside the plan.
 export const MAX_REASON = 20000;
 
@@ -147,7 +147,7 @@ export function stepRole(name) {
   if (/^polish-\d/.test(n)) return ["polish", "review"];
   if (["build", "simplify", "coderabbit", "pr", "deploy"].includes(n) || n.startsWith("fix-") || n.startsWith("build-")) return ["build"];
   if (/^review-\d+-b$/.test(n)) return ["review2", "risk", "review"]; // second reviewer on high-risk plans
-  if (/^review-\d/.test(n)) return ["review"];
+  if (/^review-(\d|merge)/.test(n)) return ["review"];
   if (n === "risk") return ["risk", "review"];
   if (/^test-\d/.test(n) || n === "verify" || n === "verify-setup") return ["test"];
   if (n === "learn") return ["memory", "explore"];
@@ -222,6 +222,7 @@ export const WORKFLOW_STEPS = [
   { id: "risk", label: "Risk score", kind: "agent", stage: "pr", role: "risk", prompt: "risk", match: 'maybe("risk"' },
   { id: "learn", label: "Project memory", kind: "agent", stage: "memory", role: "memory", prompt: "learn", match: 'maybe("learn"' },
   { id: "pr", label: "Pull request", kind: "agent", stage: "pr", role: "build", prompt: "pr", match: 'must("pr"' },
+  { id: "mergecheck", label: "Second opinion on a doubtful merge (at night)", kind: "agent", stage: "merge", role: "review", prompt: "mergecheck", match: 'brief("mergecheck"' },
   { id: "merge", label: "Merge", kind: "code", stage: "merge", role: null, prompt: null, match: 'step("merge"' },
   { id: "deploy", label: "Deploy (web)", kind: "agent", stage: "deploy", role: "build", prompt: "deploy", match: 'maybe("deploy"' },
 ];

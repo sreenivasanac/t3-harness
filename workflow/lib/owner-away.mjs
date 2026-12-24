@@ -48,18 +48,21 @@ const oneLine = (s) => String(s ?? "").replace(/^Recommended\.\s*/, "").replace(
 const option = (o) => `${o.label}${oneLine(o.description) ? `: ${oneLine(o.description)}` : ""}`;
 
 // One answer the harness gave: { question, why, step, by, time, picked, others }. `options` are the ones the
-// question's card would have shown, as { label, description }.
-export function decision({ question, why = "", step, by, time = null, picked, options }) {
+// question's card would have shown, as { label, description }. `note` says how it was decided, when that was not
+// simply the recommended option.
+export function decision({ question, why = "", step, by, time = null, picked, note = "", options }) {
   const took = options.find((o) => o.label === picked);
-  return { question, why: oneLine(why), step, by, time, picked: took ? option(took) : picked, others: options.filter((o) => o !== took).map(option) };
+  return { question, why: oneLine(why), step, by, time, picked: took ? option(took) : picked, note: note ?? "", others: options.filter((o) => o !== took).map(option) };
 }
 
-export function decisionsList(decisions) {
+// `outcome`: lines on how the run came out, put first.
+export function decisionsList(decisions, outcome = []) {
   const entries = decisions.map((d, i) => [
     `${i + 1}. **${d.question}** (${[d.step, d.by, d.time].filter(Boolean).join(", ")})`,
     d.why && `   - Why it was asked: ${d.why}`,
     `   - Taken: ${d.picked}`,
+    ...(d.note ? ["   - How it was decided:", ...d.note.split("\n").map(oneLine).filter(Boolean).map((l) => `     - ${l}`)] : []),
     ...(d.others.length ? ["   - Other options:", ...d.others.map((o) => `     - ${o}`)] : ["   - Other options: none were given"]),
   ].filter(Boolean).join("\n"));
-  return `# Decided for you: ${decisions.length}\n\nThe harness took these answers itself, the recommended option where there was one.\n\n${entries.join("\n")}\n`;
+  return `# Decided for you: ${decisions.length}\n\n${outcome.length ? `${outcome.map((l) => `- ${oneLine(l)}`).join("\n")}\n\n` : ""}The harness took these answers itself, the recommended option unless a note says how it was decided.\n\n${entries.join("\n")}\n`;
 }

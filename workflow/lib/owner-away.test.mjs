@@ -51,5 +51,7 @@ test("the list shows what was taken and every option that was not", () => {
   assert.deepEqual([d.picked, d.others], ["A: fast", ["B: slow, but safe"]]);
   const text = decisionsList([d]);
   for (const part of ["Decided for you: 1", "**Which?** (clarify-1, night hours, 23:10)", "Taken: A: fast", "- B: slow, but safe"]) assert.ok(text.includes(part), part);
+  const noted = decisionsList([decision({ question: "Merge?", step: "s", by: "b", picked: "A", note: "one\ntwo", options })], ["Pull request: merged"]);
+  for (const part of ["- Pull request: merged\n", "How it was decided:\n     - one\n     - two\n"]) assert.ok(noted.includes(part), part);
   assert.match(decisionsList([decision({ question: "Q", step: "s", by: "b", picked: "own judgement", options: [] })]), /none were given/);
 });
