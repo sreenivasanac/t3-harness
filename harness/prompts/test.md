@@ -21,6 +21,8 @@ FAILED means the code is wrong. When the setup stopped you (the app will not sta
 
 If only the owner can unblock you (which account to use, the expected behaviour, whether a paid check may run), return `question`: the question, a `why` line saying what you could not verify and what you tried, and 2 to 4 options with one recommended. For a missing secret use the request_secret card; a secret's value never goes in a question. Otherwise return `question` as null.
 
-A problem this branch did not cause and the task does not cover goes in `outOfScope` (what it is, where, why it matters, `clearFix`, and `options` when there is a trade-off), apart from the failures.
+A problem this branch did not cause and the task does not cover goes in `outOfScope` (what it is, where, why it matters, `clearFix`, and `options` when there is a trade-off), apart from the failures. The owner has not read the code: write it in plain words, saying what they would see or lose and what each option costs.
+
+{{known}}
 
 Write `{{artifacts}}/test-{{round}}/report.md` starting with `OVERALL STATUS: PASSED | PARTIAL | FAILED | BLOCKED`, then one line per R-number (pass, fail or not tested, with its proof's path), then "Must not break". Return the status, the report path, the failures (what you did, what you expected, what happened, screenshot path), what you could not test (BLOCKED means the main flow could not be tested at all, with the reason), `question`, `outOfScope` and `worktree` (`git rev-parse --show-toplevel`).

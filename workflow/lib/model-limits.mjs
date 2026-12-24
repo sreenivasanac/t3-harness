@@ -1,12 +1,13 @@
 // Which provider accounts are out of quota, and which model stands in for one that is.
 // Shared by the harness (harness.ts) and the limit watchdog (limit-watchdog.ts). Calls to the t3 CLI live in t3-cli.mjs. T3 Code loads an imported helper
-// once, so after changing this file restart T3 Code (or its background service) for the workflows to see it.
+// once, so install.sh stamps the imports with a hash of the helpers; a changed one then loads without a restart.
 //
 // Two sources say an account is out:
 //   - T3's own usage readings, ~/.t3/caches/<instance>.json -> usageLimits.windows[] (usedPercent, resetsAt):
 //     5-hour and weekly windows per account; Claude also has a Fable-only weekly window, and Antigravity keeps
 //     separate windows for its Gemini models ("gemini-*") and for the other vendors' models it serves ("3p-*").
 //   - limits the harness or the watchdog saw hit, kept in the workflow store as `limits/<instance>/<bucket>`.
+//     A newer reading that shows quota wins over such a mark (`disproved`): limits get reset early.
 // The stand-in order is ~/.t3/harness/fallbacks.json (the repo's harness/fallbacks.json is the default).
 import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
@@ -20,6 +21,12 @@ const FAMILIES = ["fable", "opus", "sonnet", "haiku"];
 const DEFAULT_WAIT_MINUTES = 60;
 // A window at or above this share counts as the one that was hit when reading its reset time.
 const NEAR_FULL = 95;
+// A reading must be this much newer than a limit mark to overrule it, so an account that refuses work before its
+// reading catches up isn't tried again at once.
+const MARK_GRACE_MINUTES = 60;
+
+// The company behind a model, whichever account serves it.
+const vendorOf = (model) => (model.startsWith("claude") ? "anthropic" : model.startsWith("gemini") ? "google" : model.startsWith("gpt") ? "openai" : model.split("-")[0]);
 
 // The latest of several times, compared as instants (offsets differ), as UTC ISO text.
 const latest = (times) => new Date(Math.max(...times.map((t) => Date.parse(t)))).toISOString();
@@ -39,28 +46,44 @@ function windowBucket(instanceId, windowId) {
   return FAMILIES.find((f) => windowId.includes(f)) ?? "all";
 }
 
-// T3's latest usage windows for an account: [{ bucket, usedPercent, resetsAt }]. Empty when T3 has none.
-export function readUsage(t3Home, instanceId) {
+// T3's latest reading for an account: { windows: [{ bucket, usedPercent, resetsAt }], checkedAt (ms, or null) }.
+// Both come from one read of the file, so a refresh in between can't pair old windows with a new time.
+function readReading(t3Home, instanceId) {
   const file = join(t3Home, "caches", `${instanceId}.json`);
-  if (!existsSync(file)) return [];
+  if (!existsSync(file)) return { windows: [], checkedAt: null };
   try {
-    const windows = JSON.parse(readFileSync(file, "utf8")).usageLimits?.windows ?? [];
-    return windows.map((w) => ({ bucket: windowBucket(instanceId, w.id), usedPercent: w.usedPercent ?? 0, resetsAt: w.resetsAt ?? null }));
+    const limits = JSON.parse(readFileSync(file, "utf8")).usageLimits ?? {};
+    const windows = (limits.windows ?? []).map((w) => ({ bucket: windowBucket(instanceId, w.id), usedPercent: w.usedPercent ?? 0, resetsAt: w.resetsAt ?? null }));
+    return { windows, checkedAt: Date.parse(limits.checkedAt ?? "") || null };
   } catch {
-    return [];
+    return { windows: [], checkedAt: null };
   }
 }
 
+// The usage windows of that reading. Empty when T3 has none.
+export const readUsage = (t3Home, instanceId) => readReading(t3Home, instanceId).windows;
+
+// True when T3's reading is well after the mark and shows that bucket with quota (a limit reset early by the
+// provider or the owner). Without a window for the bucket, or a time on the mark, the mark stands.
+function disproved(mark, bucket, windows, checkedAt) {
+  const seenAt = Date.parse(mark.seenAt ?? "");
+  if (!checkedAt || !seenAt || checkedAt - seenAt < MARK_GRACE_MINUTES * 60_000) return false;
+  const own = windows.filter((w) => w.bucket === bucket);
+  return own.length > 0 && own.every((w) => w.usedPercent < NEAR_FULL);
+}
+
 // When the account stops being out for this model, as an ISO time, or null when it has quota.
-// marks: [{ key: "<instance>/<bucket>", resetAt }] from the workflow store.
+// marks: [{ key: "<instance>/<bucket>", resetAt, seenAt }] from the workflow store.
 export function outUntil({ t3Home, instanceId, model, marks = [], now = Date.now() }) {
   const buckets = bucketsFor(instanceId, model);
   const ends = [];
+  const { windows, checkedAt } = readReading(t3Home, instanceId);
   for (const m of marks) {
     const [inst, bucket] = m.key.split("/");
-    if (inst === instanceId && buckets.includes(bucket) && Date.parse(m.resetAt) > now) ends.push(m.resetAt);
+    if (inst !== instanceId || !buckets.includes(bucket) || Date.parse(m.resetAt) <= now) continue;
+    if (!disproved(m, bucket, windows, checkedAt)) ends.push(m.resetAt);
   }
-  for (const w of readUsage(t3Home, instanceId)) {
+  for (const w of windows) {
     if (buckets.includes(w.bucket) && w.usedPercent >= 100 && w.resetsAt && Date.parse(w.resetsAt) > now) ends.push(w.resetsAt);
   }
   return ends.length ? latest(ends) : null;
@@ -135,23 +158,27 @@ export function candidatesFor(primary, role, fallbacks) {
 
 // The model to run a step on. `exclude` is never used (the model whose work a checker checks); `avoid` is used only
 // when nothing else has quota (other models that helped build or plan it). A model whose account is out is
-// skipped, and one that is nearly out (NEAR_FULL) comes after the healthy ones. Returns { model, from, why },
-// where `from` is the primary when a stand-in was chosen, or null when nothing allowed has quota.
+// skipped, and one that is nearly out (NEAR_FULL) comes after the healthy ones. A stand-in from the vendor whose
+// work is checked comes after one from another vendor; the primary is the owner's choice, so it is never moved back
+// for that. Returns { model, from, why }, where `from` is the primary when a stand-in was chosen, or null when nothing allowed has quota.
 export function pickModel({ primary, role, fallbacks, exclude = [], avoid = [], skip = [], t3Home, marks = [], now = Date.now() }) {
   const reasons = [];
   const usable = [];
+  const checkedVendors = [...exclude, ...avoid].map(vendorOf);
   for (const spec of candidatesFor(primary, role, fallbacks)) {
     if (exclude.includes(spec.model)) { reasons.push(`${spec.model} built or planned this`); continue; }
     if (skip.some((s) => same(s, spec))) continue;
     const until = outUntil({ t3Home, instanceId: spec.instanceId, model: spec.model, marks, now });
     if (until) { reasons.push(`${spec.model} on ${spec.instanceId} is out of quota until ${until}`); continue; }
-    const tier = (avoid.includes(spec.model) ? 2 : 0) + (knownOut({ t3Home, instanceId: spec.instanceId, model: spec.model, marks, now }) ? 1 : 0);
-    usable.push({ spec, tier });
+    const helped = avoid.includes(spec.model);
+    const near = !!knownOut({ t3Home, instanceId: spec.instanceId, model: spec.model, marks, now });
+    const sameVendor = !same(spec, primary) && checkedVendors.includes(vendorOf(spec.model));
+    usable.push({ spec, helped, near, tier: (helped ? 4 : 0) + (near ? 2 : 0) + (sameVendor ? 1 : 0) });
   }
   const best = usable.sort((a, b) => a.tier - b.tier)[0];
   if (!best) return null;
-  if (best.tier >= 2) reasons.push(`${best.spec.model} helped build or plan this, but nothing else has quota`);
-  else if (best.tier === 1) reasons.push(`${best.spec.model} on ${best.spec.instanceId} is nearly out of quota, but nothing better has any`);
+  if (best.helped) reasons.push(`${best.spec.model} helped build, plan or review this, but nothing else has quota`);
+  else if (best.near) reasons.push(`${best.spec.model} on ${best.spec.instanceId} is nearly out of quota, but nothing better has any`);
   return { model: best.spec, from: same(best.spec, primary) ? null : primary, why: reasons.join("; ") };
 }
 

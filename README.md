@@ -28,19 +28,19 @@ It is for people who already use T3 Code with more than one agent (Claude, Codex
 4. **Mockups** for work with a UI: static HTML for each screen, state and width, with two or three directions where there is a real visual choice, and a short list of how the layout changes between the drawn widths. You pick one.
 5. **Approval.** Approve, or send notes and get the next plan version.
 6. **Build** in its own git worktree.
-7. **Review** by another model in a fresh worktree; findings go back to the builder, for up to three rounds. The plan rates its own risk: a low-risk plan gets one round, a high-risk plan gets two reviewers from different vendors every round (the `review2` role, which borrows the risk scorer's model unless a profile names one).
+7. **Review** by another model in a fresh worktree; findings go back to the builder, for up to three rounds. The plan rates its own risk: a low-risk plan gets one round, a high-risk plan gets two reviewers from different vendors every round (the `review2` role).
 8. **Simplify**, then **test** in a real browser, with failures going back to the builder. A tester that is blocked asks you a question instead of giving up.
-9. **Out-of-scope findings.** Problems the reviewer or tester noticed outside the task are put to you one by one: fix now, save for a new run, or ignore. Saved ones appear in the Console under New run.
-10. **CodeRabbit**, then a **pull request** once you say so. A different model writes the description (summary, changes, out-of-scope findings, every test command and its result) and scores the risk of merging from 1 to 10 with a verdict; you see the score on the question.
+9. **Out-of-scope findings.** Problems the reviewer or tester noticed outside the task are put to you one by one: fix now, save for a new run, or ignore. Saved ones appear in the Console under New run. A setup problem that kept a reviewer from checking something (a missing key, a service that is down) is asked right after that review round.
+10. **CodeRabbit**, then a **pull request** once you say so. A different model writes the description (summary, changes, out-of-scope findings, every test command and its result) and scores the risk of merging from 1 to 10 with a verdict; you see the score on the question. Before merging, the harness reads CodeRabbit's comments on the pull request: the builder answers critical and major ones once, and any new ones on its fixes come to you.
 11. **Project memory.** A last step writes what the run had to find out (how to run and test the app, known traps, your recurring decisions) into `.t3/harness/memory/`, which every step of later runs reads first.
 
 **Running several at once.** Every agent waits for a place in its provider account's pool, shared by all harness runs: 4 on Claude, 3 each on Codex and Antigravity, 2 on Grok. Change them in `~/.t3/harness/pools.json`, for example `{"claudeAgent": 2}` (keys are T3 provider instance ids). Give a run `"lock": true` (or put it in `.t3/harness.json`) and its build-to-merge part waits for any other locked run on the same repository; a string, such as `"lock": "auth"`, makes every run with that name take turns, across projects too. Questions asked while a run holds the lock keep holding it.
 
 **Autopilot** is for runs while you are away: each question is answered with its recommended option and the plan is approved without asking. The pull-request question still waits for you. Switch it on per run or in a harness.
 
-Each step's model, reasoning effort and permission mode live in a model profile (`default`, `quick`, `v5`; a profile can inherit another and change a few steps). A harness is a JSON file that names its profile and says which stages run and how many rounds the loops get; `quick` inherits from `full` and switches most stages off. `design-doc` stops after the plan: two models from other vendors check it (one when both checkers run on the same provider account, none when the planner rates the plan low-risk), and you review it in Plannotator until you approve. `setup` evaluates, applies and commits on a local branch, with no review, test, CodeRabbit or pull request. A project can pick its harness and profile and override any part of them, and one run can take another profile.
+Each step's model, reasoning effort and permission mode live in a model profile (`default`, `quick`, `v5`; a profile can inherit another and change a few steps). A harness is a JSON file that names its profile and says which stages run and how many rounds the loops get; `quick` inherits from `full` and switches most stages off. `design-doc` stops after the plan: two other models check it (one when both checkers run on the same provider account, none when the planner rates the plan low-risk), and you review it in Plannotator until you approve. `setup` evaluates, applies and commits on a local branch, with no review, test, CodeRabbit or pull request. A project can pick its harness and profile and override any part of them, and one run can take another profile.
 
-**Usage limits.** A step's model in the profile is the first choice. When a model hits its 5-hour or weekly limit, the step moves to a stand-in from `fallbacks.json` that still has quota, and the next step goes back to the profile's model once the limit resets. The harness learns about limits from T3's own usage readings and from the error a thread stops on. On a hit it moves the same thread, so the worktree and the work so far are kept, and it lists every move in the run's result. After a model's own stand-ins, any model on your approved accounts with quota may take over (`anyModel`), so a step only waits when every account is out, and a run never pauses on a limit. Reviewers and testers never run on the model that finished the build. A separate `limit-watchdog` workflow does the same every 5 minutes for threads you started yourself, such as an orchestrator, and moves them back after the reset. It also resumes a harness run that paused on a limit, and tells the run's `notifyThread` about any other pause.
+**Usage limits.** A step's model in the profile is the first choice. When a model hits its 5-hour or weekly limit, the step moves to a stand-in from `fallbacks.json` that still has quota, and the next step goes back to the profile's model once the limit resets. The harness learns about limits from T3's own usage readings and from the error a thread stops on. On a hit it moves the same thread, so the worktree and the work so far are kept, and it lists every move in the run's result. A recorded limit gives way to a newer reading that shows quota, so a limit reset early is noticed. After a model's own stand-ins, any model on your approved accounts with quota may take over (`anyModel`), so a step only waits when every account is out, and a run never pauses on a limit. Reviewers and testers never run on the model that finished the build. A separate `limit-watchdog` workflow does the same every 5 minutes for threads you started yourself, such as an orchestrator, and moves them back after the reset. It also resumes a harness run that paused on a limit, and tells the run's `notifyThread` about any other pause.
 
 **The Harness Console** (`console/`, plain Node and one HTML page, no dependencies):
 
@@ -97,7 +97,7 @@ To start a run without the Console:
 t3 workflow start harness --input '{"project":"/abs/path/to/project","task":"What to build"}' --key my-project-$(date +%s)
 ```
 
-The harness presets name models that exist on the author's machine (`claude-opus-5-5`, `gpt-6.2-astra` and others). Open **Models** in the Console and pick the ones your T3 Code lists.
+The harness presets name models that exist on the author's machine (`claude-opus-5-6`, `gemini-4-neon` and others). Open **Models** in the Console and pick the ones your T3 Code lists.
 
 ## Preparing a project
 
@@ -129,6 +129,8 @@ T3 Code skips setup scripts for a worktree that an agent starts by itself below 
 workflow/harness.ts      the T3 Code workflow
 workflow/limit-watchdog.ts  moves threads you started to a stand-in model on a usage limit, and back after
 workflow/lib/model-limits.mjs  usage readings and the stand-in picker, shared by both workflows (with its tests)
+workflow/lib/findings.mjs    matching reports of one problem, and CodeRabbit's serious pull request comments (with its tests)
+workflow/lib/run-report.mjs  time and tokens per step (with its tests)
 workflow/lib/t3-cli.mjs  the t3 CLI calls both workflows make, all asynchronous (a synchronous one would block the T3 server)
 harness/fallbacks.json   stand-in models per model, for 5-hour and weekly limits
 harness/harnesses/       full.json, quick.json, design-doc.json, setup.json
@@ -158,6 +160,7 @@ Where things live once installed:
 | A project's own harness choice and overrides | `<project>/.t3/harness.json` |
 | A project's own prompts | `<project>/.t3/harness/prompts/<step>.md` |
 | A run's plans, mockups, notes and test reports | `<project>/.t3/harness/runs/<run id>/`, kept out of git through `.git/info/exclude` |
+| Time and tokens per step, and how long the run waited for you | `<project>/.t3/harness/runs/<run id>/time-and-tokens.md` |
 | The models and permission modes a run started with (the Runs view uses them once a step's thread is gone) | `<project>/.t3/harness/runs/<run id>/config.json` |
 | Project memory and saved follow-ups | `<project>/.t3/harness/memory/` and `<project>/.t3/harness/follow-ups.json`, also kept out of git |
 

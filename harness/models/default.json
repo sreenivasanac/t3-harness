@@ -1,5 +1,5 @@
 {
-  "description": "Cross-vendor default (2026-12-15): Haiku 5.5 triages, Gemini 4 Neon plans and reviews, Fable 5.2 checks the plan, Opus 5.6 explores, designs and builds, GPT-6.2 tests and scores the risk.",
+  "description": "Cross-vendor default (2026-12-15): Haiku 5.5 triages, Gemini 4 Neon plans and reviews, Fable 5.2 checks the plan, Opus 5.6 explores, designs and builds, Neon tests and scores the risk, Fable is the second reviewer on high-risk plans. Codex (GPT) is a stand-in only (2026-12-23).",
   "roles": {
     "triage": { "instanceId": "claudeAgent", "model": "claude-haiku-5-5", "options": [{ "id": "effort", "value": "low" }] },
     "explore": { "instanceId": "claudeAgent", "model": "claude-opus-5-6", "options": [{ "id": "effort", "value": "medium" }] },
@@ -9,8 +9,10 @@
     "build": { "instanceId": "claudeAgent", "model": "claude-opus-5-6", "options": [{ "id": "effort", "value": "medium" }] },
     "review": { "instanceId": "antigravity", "model": "gemini-4-neon", "options": [{ "id": "thought_level", "value": "high" }] },
     "polish": { "instanceId": "antigravity", "model": "gemini-4-neon", "options": [{ "id": "thought_level", "value": "medium" }] },
-    "test": { "instanceId": "codex", "model": "gpt-6.2-sol", "options": [{ "id": "reasoningEffort", "value": "high" }] },
-    "risk": { "instanceId": "codex", "model": "gpt-6.2-astra", "options": [{ "id": "reasoningEffort", "value": "high" }] },
+    "planReview2": { "instanceId": "antigravity", "model": "claude-opus-5-5", "options": [{ "id": "thought_level", "value": "medium" }] },
+    "review2": { "instanceId": "claudeAgent", "model": "claude-fable-5-2", "options": [{ "id": "effort", "value": "medium" }] },
+    "test": { "instanceId": "antigravity", "model": "gemini-4-neon", "options": [{ "id": "thought_level", "value": "high" }] },
+    "risk": { "instanceId": "antigravity", "model": "gemini-4-neon", "options": [{ "id": "thought_level", "value": "medium" }] },
     "memory": { "instanceId": "claudeAgent", "model": "claude-opus-5-6", "options": [{ "id": "effort", "value": "medium" }] }
   },
   "runtimeModes": {
