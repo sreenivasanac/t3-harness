@@ -154,6 +154,14 @@ export function stepRole(name) {
   return null;
 }
 
+// Code steps worth a row of their own. The rest (picking a model, queueing for a slot, noting that the owner is away)
+// is bookkeeping between the agents and questions.
+const MAIN_CODE_STEPS = ["preflight", "merge"];
+
+// True for a step a person follows a run by: an agent, a question, a wait, or anything that has not simply completed,
+// so a failed or stuck bookkeeping step still shows.
+export const isMainStep = ({ name, kind, status }) => status !== "completed" || ["agent", "ask", "wait"].includes(kind) || MAIN_CODE_STEPS.includes(name);
+
 // The effort value a harness role sets, or null when it sets none.
 export const effortOf = (role) => (Array.isArray(role?.options) ? role.options : []).find((o) => EFFORT_OPTION.test(o?.id ?? ""))?.value ?? null;
 

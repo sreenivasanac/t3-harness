@@ -68,7 +68,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 tr.pick { cursor: pointer; }
 tr.pick:hover td { background: var(--surface); }
 .status-completed { color: var(--ok); }
-.status-failed, .status-cancelled, .status-paused { color: var(--bad); }
+.status-failed, .status-cancelled, .status-paused, .status-stopped { color: var(--bad); }
 /* run detail: steps table */
 table.steps { table-layout: fixed; }
 .c-status { width: 96px; } .c-model { width: 30%; } .c-mode { width: 152px; } .c-time { width: 168px; } .c-thread { width: 128px; }
@@ -76,6 +76,8 @@ table.steps td { vertical-align: top; overflow-wrap: anywhere; }
 table.steps td.nw, table.steps th.nw { white-space: nowrap; }
 table.steps td .muted { display: block; }
 .caption .seg { white-space: nowrap; }
+.detail h2 { overflow-wrap: anywhere; } /* a title can hold a long path */
+.detail label.row { min-height: var(--control); }
 .detail .caption.mono { max-width: none; overflow-wrap: anywhere; }
 /* Fixed columns take 544px; below this width Step would collapse, so the table scrolls inside its box instead. */
 .detail .scroll { overflow-x: auto; }

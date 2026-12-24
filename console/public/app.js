@@ -1,5 +1,5 @@
 // Harness Console page. No framework: small render functions, one per view, redrawn on navigation.
-import { toAnswer, duration, openLatest } from "/shared.mjs";
+import { toAnswer, duration, openLatest, isMainStep } from "/shared.mjs";
 
 const POLL_MS = 5000;
 const LIVE_STATUSES = ["running", "waiting", "paused"];
@@ -164,6 +164,16 @@ async function viewRuns() {
     const cancel = h("button", { onclick: () => confirm("Cancel this run? Its agents stop; files and branches stay.") && busy(cancel, null, async () => { await api("POST", "/api/cancel", { runId: id }); toast("Run cancelled"); location.reload(); }) }, "Cancel run");
     const caption = h("p", { class: "caption mono" }), files = h("div", {}), notes = h("div", {}), actions = h("div", { class: "actions" }, cancel);
     const stepsBody = h("tbody", {}), rows = new Map(); // step name -> tr
+    let steps = [];
+    const showAll = h("input", { type: "checkbox", onchange: () => hideBookkeeping() }), showAllLabel = h("span", {});
+    const showAllRow = h("div", {}, h("label", { class: "row" }, showAll, showAllLabel));
+    // Between two agents a young run can have bookkeeping steps only; then they all show.
+    const hideBookkeeping = () => {
+      const main = steps.filter(isMainStep).length;
+      for (const s of steps) rows.get(s.name).hidden = main > 0 && !showAll.checked && !isMainStep(s);
+      showAllRow.hidden = main === 0 || main === steps.length;
+      showAllLabel.textContent = `Show all ${steps.length} steps`;
+    };
     // Updates the drawn detail in place, so a refresh keeps focus and scroll and never flashes "Loading…".
     const update = (d) => {
       const live = LIVE_STATUSES.includes(d.run.status);
@@ -186,11 +196,13 @@ async function viewRuns() {
         if (!rows.has(s.name)) rows.set(s.name, stepsBody.appendChild(h("tr", {})));
         setStepCells(rows.get(s.name), s);
       }
+      steps = d.steps;
+      hideBookkeeping();
       actions.hidden = !live;
     };
     fill(detail,
       h("h2", {}, shortTitle(d.run.title)), caption,
-      files, notes,
+      files, notes, showAllRow,
       h("div", { class: "scroll" }, h("table", { class: "steps" },
         h("colgroup", {}, ["c-status", null, "c-model", "c-mode", "c-time", "c-thread"].map((c) => h("col", { class: c }))),
         h("thead", {}, h("tr", {}, [["Status", "nw"], ["Step"], ["Model"], ["Mode", "nw"], ["Time", "nw"], ["Thread", "nw"]].map(([t, c]) => h("th", { class: c }, t)))), stepsBody)),
