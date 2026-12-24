@@ -1,7 +1,7 @@
 // Run: node --test console/test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
-import { merge, diff, validateConfig, validateProfile, mergeChain, roleIn, WORKFLOW_STEPS, STAGES, ROLES, OPTIONAL_ROLES, ROLE_FALLBACK, PROMPTS, toAnswer, fromPlannotator, parseGateOutput, isInside, clip, MAX_REASON, duration, stepRole, effortOf, openLatest } from "./public/shared.mjs";
+import { merge, diff, validateConfig, validateProfile, mergeChain, roleIn, WORKFLOW_STEPS, STAGES, ROLES, OPTIONAL_ROLES, ROLE_FALLBACK, PROMPTS, toAnswer, fromPlannotator, parseGateOutput, isInside, clip, MAX_REASON, duration, stepRole, isMainStep, effortOf, openLatest } from "./public/shared.mjs";
 import { readFileSync } from "node:fs";
 
 const read = (rel) => JSON.parse(readFileSync(new URL(rel, import.meta.url)));
@@ -207,4 +207,12 @@ test("opening a run twice, replies in reverse order, leaves exactly one poll", a
   const [tick] = s.polls;
   const t = tick(); replies[2].ok({ live: false }); await t; await settle();
   assert.equal(s.polls.size, 0);
+});
+
+test("the run detail shows agents, questions, waits and trouble, not completed bookkeeping", () => {
+  const step = (name, kind, status = "completed") => isMainStep({ name, kind, status });
+  for (const [name, kind] of [["build", "agent"], ["decide-v1-a-r1-1", "ask"], ["pr-checks", "wait"], ["preflight", "step"], ["merge", "step"]]) assert.ok(step(name, kind), name);
+  for (const [name, kind] of [["pick-build", "step"], ["@pool:account:claudeAgent#4", "queue"], ["away-merge-anyway", "step"], ["onEnd", "step"]]) assert.ok(!step(name, kind), name);
+  assert.ok(step("setup", "step", "failed"));
+  assert.ok(step("@pool:account:claudeAgent", "queue", "running")); // waiting for a slot
 });

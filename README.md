@@ -49,7 +49,7 @@ Each step's model, reasoning effort and permission mode live in a model profile 
 - **Needs you:** every open workflow question, with checkboxes when several options can apply.
 - **Mockup options** shown side by side in sandboxed frames.
 - **Plan and mockup review with inline comments**, through [Plannotator](https://github.com/backnotprop/plannotator): select lines of the plan, pin notes on a mockup, then Approve or Send feedback. The Console passes the result to the run.
-- **Runs:** the latest runs; open one to see each step's status, model and effort, permission mode, how long it took, and a link to its T3 Code thread. A live run refreshes every 5 seconds. Once a step's thread is gone, its model and mode come from the settings the run recorded when it started.
+- **Runs:** the latest runs; open one to see each agent, question and wait (a checkbox adds the harness's own bookkeeping steps), with its status, model and effort, permission mode, how long it took, and a link to its T3 Code thread. A live run refreshes every 5 seconds. Once a step's thread is gone, its model and mode come from the settings the run recorded when it started.
 - **New run:** project, task, harness, model profile (for this run only), branch, and optionally an existing thread to explore in.
 - **Workflow:** the run's steps in order for a harness (and optionally a project): which are on, each step's model, effort and permission mode, and its prompt, with a link to edit it.
 - **Harnesses:** which model profile a harness or a project uses, mockups in HTML or Paper, stages and loop limits.
