@@ -22,7 +22,9 @@ export function readQuietHours(harnessHome) {
   try {
     const file = join(harnessHome, "quiet-hours.json");
     const hours = { ...DEFAULT_QUIET_HOURS, ...(existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {}) };
-    if (typeof hours.off !== "boolean") throw new Error("off must be true or false");
+    // Checked first and in quotes too: a file meant to turn the night off must never leave it on.
+    if (String(hours.off) === "true") return { ...DEFAULT_QUIET_HOURS, off: true };
+    hours.off = false;
     minuteOf(hours.from); minuteOf(hours.to); clock(new Date(), hours.timeZone);
     return hours;
   } catch {

@@ -41,6 +41,7 @@ test("the file overrides single fields; a broken one gives the defaults", () => 
     write('{"to":"07:30"}');
     assert.deepEqual(readQuietHours(dir), { ...H, to: "07:30" });
     for (const bad of ["{", '{"from":"10 PM"}', '{"timeZone":"Mars/Base"}', '{"off":"false"}']) { write(bad); assert.deepEqual(readQuietHours(dir), H); }
+    for (const off of ['{"off":true}', '{"off":"true"}', '{"off":true,"from":"10 PM"}']) { write(off); assert.equal(readQuietHours(dir).off, true, off); }
   } finally { rmSync(dir, { recursive: true }); }
 });
 
