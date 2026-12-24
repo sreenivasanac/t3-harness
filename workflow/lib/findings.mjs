@@ -59,14 +59,15 @@ export function seriousComments(rows) {
 
 // Findings CodeRabbit lists only in a review's text (outside the changed lines), as
 // "<li><div><strong>title</strong></div><div><code>file</code>, lines ... · <strong>Major</strong> ...": the critical
-// and major ones, from the rows of pulls/<n>/reviews. A new review can repeat one, so its id is its file and title.
+// and major ones, from the rows of pulls/<n>/reviews. The id
+// includes the review's, so one a later review raises again counts as new.
 const BODY_FINDING = /<li><div><strong>(.*?)<\/strong><\/div>\s*<div><code>(.*?)<\/code>(.*?)<\/div>([\s\S]*?)(?=<li><div><strong>|$)/g;
 export function seriousInReviews(rows) {
   return rows.flatMap((r) => {
     if (r.user?.login !== CODERABBIT) return [];
     return [...String(r.body ?? "").matchAll(BODY_FINDING)].flatMap(([, title, file, meta, rest]) => {
       const severity = /<strong>(critical|major)<\/strong>/i.exec(meta)?.[1];
-      return severity ? [{ id: `${file}: ${title}`, severity: severity.toLowerCase(), file, line: null, url: r.html_url ?? "", body: `${title}\n${rest}`.slice(0, 4000) }] : [];
+      return severity ? [{ id: `${r.id}: ${file}: ${title}`, severity: severity.toLowerCase(), file, line: null, url: r.html_url ?? "", body: `${title}\n${rest}`.slice(0, 4000) }] : [];
     });
   });
 }

@@ -40,8 +40,8 @@ test("only CodeRabbit's own critical and major comments count", () => {
 test("serious findings that are only in a review's text count too", () => {
   const li = (title, severity) => `<li><div><strong>${title}</strong></div>\n<div><code>a.ts</code>, lines <code>6–9</code> · <strong>Security &amp; Privacy</strong> · <strong>${severity}</strong> · <strong>Quick win</strong></div>\n<div>Details of ${title}.</div></li>\n`;
   const body = `## Review comments\n<ol>\n${li("One", "Minor")}${li("Two", "Major")}${li("Three", "Trivial")}</ol>`;
-  const found = seriousInReviews([{ user: bot, body, html_url: "r1" }, { user: { login: "someone" }, body }]);
-  assert.deepEqual(found.map((f) => [f.id, f.severity, f.file]), [["a.ts: Two", "major", "a.ts"]]);
+  const found = seriousInReviews([{ id: 7, user: bot, body, html_url: "r1" }, { user: { login: "someone" }, body }]);
+  assert.deepEqual(found.map((f) => [f.id, f.severity, f.file]), [["7: a.ts: Two", "major", "a.ts"]]);
   assert.match(found[0].body, /Details of Two/);
   assert.doesNotMatch(found[0].body, /Three/);
 });
