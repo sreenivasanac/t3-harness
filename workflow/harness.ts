@@ -170,8 +170,12 @@ const clipOutput = (text, limit = CHECK_OUTPUT_MAX) => {
   const half = Math.floor((limit - 40) / 2);
   return `${s.slice(0, half)}\n... [truncated ${s.length - limit} chars] ...\n${s.slice(-half)}`;
 };
-function readFromBaseOrWorktree(project, baseRef, relPath) {
-  try { return git(project, ["show", `${baseRef}:${relPath}`]); } catch {}
+function readFromBase(project, baseRef, relPath) {
+  let hasBase = false;
+  try { git(project, ["rev-parse", "--verify", baseRef]); hasBase = true; } catch {}
+  if (hasBase) {
+    try { return git(project, ["show", `${baseRef}:${relPath}`]); } catch { return null; }
+  }
   const full = join(project, relPath);
   return existsSync(full) ? readFileSync(full, "utf8") : null;
 }
@@ -329,13 +333,14 @@ function setupRun(payload, runId, routed) {
   });
   const notes = readdirSync(memory).filter((f) => f.endsWith(".md")).sort()
     .map((f) => `### ${f}\n${readFileSync(join(memory, f), "utf8")}`).join("\n\n").slice(0, TRIAGE_NOTES_MAX);
-  // Read hot-zone globs, explicit checks, and optional services.yaml from baseRef first so a branch cannot weaken its own gates.
-  const baseLocalText = readFromBaseOrWorktree(project, baseRef, ".t3/harness.json");
-  let baseLocal = local;
+  // Read hot-zone globs, explicit checks, and optional services.yaml from baseRef only (when baseRef exists)
+  // so a branch or stray working-copy file cannot weaken or disable base checks.
+  const baseLocalText = readFromBase(project, baseRef, ".t3/harness.json");
+  let baseLocal = {};
   if (baseLocalText) { try { baseLocal = JSON.parse(baseLocalText); } catch {} }
   const baseHotZones = Array.isArray(baseLocal.hotZones) ? baseLocal.hotZones.filter((g) => typeof g === "string") : [];
   const baseChecks = Array.isArray(baseLocal.checks) ? baseLocal.checks : undefined;
-  const servicesText = readFromBaseOrWorktree(project, baseRef, ".t3/services.yaml");
+  const servicesText = readFromBase(project, baseRef, ".t3/services.yaml");
   const services = servicesText ? parseServicesYaml(servicesText) : null;
   const checks = detectChecks(project, { baseConfig: { checks: baseChecks }, services });
   const servicesNote = formatServicesNote(services);
@@ -1401,7 +1406,9 @@ workflow(
           const sha = git(project, ["rev-parse", `refs/heads/${branch}`]);
           const out = await runProjectChecks(build.value.worktreePath, setup.checks);
           const afterSha = git(project, ["rev-parse", `refs/heads/${branch}`]);
-          return { ...out, ok: out.ok && afterSha === sha, sha: afterSha === sha ? sha : null };
+          const clean = !git(build.value.worktreePath, ["status", "--porcelain"]);
+          const same = clean && afterSha === sha;
+          return { ...out, ok: out.ok && same, sha: same ? sha : null };
         }));
         lastChecks = res;
         return res;
@@ -1573,6 +1580,7 @@ workflow(
       // Keep the SHA this round inspected so round r+1 sees all changes introduced by fix-review-r.
       prevReviewSha = reviewedSha;
       const postReviewChecks = yield* runChecks(`checks-review-${r}`);
+      yield* refreshRisk(`hot-zones-fix-review-${r}`);
       const postReviewLines = yield* step(`diff-lines-${r}`, { returns: Schema.Number }, Effect.sync(() => countDiffLines(project, setup.baseRef, branch)));
       if (diffGrowthExceeded(buildDiffLines, postReviewLines)) {
         const msg = `review: stopped early after round ${r} because fixes grew the diff from ${buildDiffLines} to ${postReviewLines} lines`;
@@ -1625,7 +1633,7 @@ workflow(
 
     // Re-check hot zones after review fixes, CodeRabbit, and polish so QA depth reflects the latest diff.
     yield* refreshRisk("hot-zones-test");
-    const qaMode = computeQaMode();
+    let qaMode = computeQaMode();
 
     // 9. Test the branch the way its user gets it; real failures go back to the builder, the last round's too.
     // A PARTIAL or BLOCKED result starts no fix round: the setup stopped the tester, not the code.
@@ -1659,6 +1667,8 @@ workflow(
       if (test.value.status !== "FAILED" || test.value.failures.length === 0) break;
       yield* fix(`fix-test-${t}`, `test round ${t}`, `${test.value.failures.join("\n")}\n\nFull report: ${test.value.reportPath}`);
       const postTestChecks = yield* runChecks(`checks-test-${t}`);
+      yield* refreshRisk(`hot-zones-fix-test-${t}`);
+      qaMode = computeQaMode();
       if (!postTestChecks.ok && t === cfg.limits.testRounds) {
         unchecked.push(...postTestChecks.results.filter((x) => x.exitCode !== 0).map((x) => `check failed after test ${t}: ${x.command} (exit ${x.exitCode})`));
       }
@@ -1687,9 +1697,11 @@ workflow(
 
     // Bind verification and merge to this exact commit: run configured checks if the branch moved since lastChecks.
     let verifiedSha = null;
+    let mergeTargetSha = null;
     let finalChecksFailed = false;
     if (!branchProblem) {
       const headNow = yield* step("head-before-verify", { returns: Schema.String }, Effect.sync(() => git(project, ["rev-parse", `refs/heads/${branch}`])));
+      mergeTargetSha = headNow;
       if (setup.checks.length > 0) {
         if (lastChecks.sha !== headNow || !lastChecks.ok) yield* runChecks("checks-final");
         if (lastChecks.ok && lastChecks.sha === headNow) verifiedSha = headNow;
@@ -1798,6 +1810,7 @@ workflow(
             const postSecondChecks = yield* runChecks(`checks-second-${name}`);
             if (!postSecondChecks.ok) return leave([...notes, "Deterministic checks failed after the second-opinion fixes."].join("\n"));
             verifiedSha = yield* step(`verified-sha-second-${name}`, { returns: Schema.String }, Effect.sync(() => git(project, ["rev-parse", `refs/heads/${branch}`])));
+            mergeTargetSha = verifiedSha;
             notes.push(`Builder: ${fixed.value.summary}`);
             const again = yield* maybe(`review-${name}-again`, {
               thread: first.thread,
@@ -1826,7 +1839,7 @@ workflow(
       ];
       let mergeIt = stages.merge && /^https?:\/\//.test(prUrl);
       if (mergeIt && why.length) {
-        const said = yield* choose("merge-anyway", "merge", `Merge ${branch}? ${why.join("; ")}`, { pr: prUrl, why }, mergeOptions, { atNight: secondOpinion("merge-anyway", why) });
+        const said = yield* choose("merge-anyway", "merge", `Merge ${branch}? ${why.join("; ")}`, { pr: prUrl, commit: mergeTargetSha, why }, mergeOptions, { atNight: secondOpinion("merge-anyway", why) });
         mergeIt = said?.choice === MERGE_ANYWAY;
         if (!mergeIt) notRun.push(`merge: left open (${why.join("; ")})`);
       }
@@ -1861,12 +1874,15 @@ workflow(
             else if (second.outcome === "failed") hold = `CodeRabbit's comments on the fixes could not be read (${second.reason})`;
             else if (answered.value.blockers > 0) hold = `the builder left ${answered.value.blockers} serious CodeRabbit comments unfixed: ${answered.value.summary}`;
             else if (fresh.length) hold = `CodeRabbit left ${fresh.length} new serious comments on the fixes: ${fresh.map((c) => c.url || c.file).join(", ")}`;
-            else verifiedSha = yield* step("verified-sha-post-pr", { returns: Schema.String }, Effect.sync(() => git(project, ["rev-parse", `refs/heads/${branch}`])));
+            else {
+              verifiedSha = yield* step("verified-sha-post-pr", { returns: Schema.String }, Effect.sync(() => git(project, ["rev-parse", `refs/heads/${branch}`])));
+              mergeTargetSha = verifiedSha;
+            }
           }
         }
         let go = passed(at);
         if (go && hold) {
-          const said = yield* choose("merge-comments", "merge", `Merge ${branch}? ${hold}`, { pr: prUrl, why: [hold] }, mergeOptions, { atNight: secondOpinion("merge-comments", [hold]) });
+          const said = yield* choose("merge-comments", "merge", `Merge ${branch}? ${hold}`, { pr: prUrl, commit: mergeTargetSha, why: [hold] }, mergeOptions, { atNight: secondOpinion("merge-comments", [hold]) });
           go = said?.choice === MERGE_ANYWAY;
           if (!go) notRun.push(`merge: ${hold}`);
           else {
@@ -1876,19 +1892,20 @@ workflow(
             if (!go) notRun.push("merge: the pull request's checks no longer pass");
           }
         } else if (!go) notRun.push(`merge: the pull request's checks are ${Option.isSome(at) ? `${at.value.state}/${at.value.checks}` : "still pending after an hour"}`);
-        if (go && verifiedSha) {
+        const expectedSha = verifiedSha ?? mergeTargetSha;
+        if (go && expectedSha) {
           const prSha = yield* step("check-merge-sha", { returns: Schema.NullOr(Schema.String) }, Effect.promise(() => getPrHeadSha(prUrl)));
-          if (prSha && prSha !== verifiedSha) {
+          if (prSha && prSha !== expectedSha) {
             go = false;
-            notRun.push(`merge: PR head SHA (${prSha}) does not match verified SHA (${verifiedSha})`);
+            notRun.push(`merge: PR head SHA (${prSha}) does not match expected SHA (${expectedSha})`);
           } else if (!prSha && /^https:\/\/github\.com\//.test(prUrl)) {
             go = false;
-            notRun.push(`merge: could not verify PR head SHA matches verified SHA (${verifiedSha})`);
+            notRun.push(`merge: could not verify PR head SHA matches expected SHA (${expectedSha})`);
           }
         }
         if (go) {
-          if (verifiedSha && /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+/.test(prUrl)) {
-            yield* step("merge", { returns: Schema.Void }, Effect.promise(() => mergePrAtSha(prUrl, verifiedSha)));
+          if (expectedSha && /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+/.test(prUrl)) {
+            yield* step("merge", { returns: Schema.Void }, Effect.promise(() => mergePrAtSha(prUrl, expectedSha)));
           } else {
             yield* step("merge", { returns: Schema.Void }, pullRequests.act({ project, url: prUrl }, "merge"));
           }
