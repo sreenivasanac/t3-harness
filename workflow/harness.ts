@@ -1809,7 +1809,7 @@ workflow(
             if (!fixed) return leave([...notes, "The builder could not finish the changes."].join("\n"));
             const postSecondChecks = yield* runChecks(`checks-second-${name}`);
             if (!postSecondChecks.ok) return leave([...notes, "Deterministic checks failed after the second-opinion fixes."].join("\n"));
-            verifiedSha = yield* step(`verified-sha-second-${name}`, { returns: Schema.String }, Effect.sync(() => git(project, ["rev-parse", `refs/heads/${branch}`])));
+            verifiedSha = postSecondChecks.sha ?? (yield* step(`verified-sha-second-${name}`, { returns: Schema.String }, Effect.sync(() => git(project, ["rev-parse", `refs/heads/${branch}`]))));
             mergeTargetSha = verifiedSha;
             notes.push(`Builder: ${fixed.value.summary}`);
             const again = yield* maybe(`review-${name}-again`, {
@@ -1875,7 +1875,7 @@ workflow(
             else if (answered.value.blockers > 0) hold = `the builder left ${answered.value.blockers} serious CodeRabbit comments unfixed: ${answered.value.summary}`;
             else if (fresh.length) hold = `CodeRabbit left ${fresh.length} new serious comments on the fixes: ${fresh.map((c) => c.url || c.file).join(", ")}`;
             else {
-              verifiedSha = yield* step("verified-sha-post-pr", { returns: Schema.String }, Effect.sync(() => git(project, ["rev-parse", `refs/heads/${branch}`])));
+              verifiedSha = postPrChecks.sha ?? (yield* step("verified-sha-post-pr", { returns: Schema.String }, Effect.sync(() => git(project, ["rev-parse", `refs/heads/${branch}`]))));
               mergeTargetSha = verifiedSha;
             }
           }
