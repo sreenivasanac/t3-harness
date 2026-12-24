@@ -8,7 +8,7 @@ It is for developers who run T3 Code across more than one provider (Claude, Anti
 
 ## How the software factory works
 
-Every code-changing step runs before the test loop, so the commit that passes QA is the commit that ships. The only post-PR edit allowed is fixing serious CodeRabbit PR comments, which triggers fresh deterministic checks and rebinds the merge SHA. Checker roles never run on the model that finished the build or plan they check.
+Every code-changing step runs before the test loop, so the commit that passes QA is the commit that ships. The only post-PR edit allowed is fixing serious CodeRabbit PR comments, which triggers fresh deterministic checks and rebinds the merge SHA. Checker roles avoid the model that finished the build or plan whenever another allowed model can run; if none is available, the checker falls back to its primary model and records that fallback under `modelSwaps`.
 
 ```mermaid
 flowchart TD
@@ -111,7 +111,7 @@ When `"lock"` is set on the run or in `.t3/harness.json`, the workflow holds tha
 |---|---|---|
 | `risk` + `learn` | Parallel (`risk` + `memory`) | `risk` runs in a read-only worktree to write the PR body and a 1-10 risk verdict (`Safe to ship`, `Ship with mitigations`, `Block`). `learn` updates `~/.agents/projects/<name>/` (`knowledge.md`, `testing.md`, `preferences.md`), keeps any `driver/` script, and suggests deterministic checks. |
 | `pr` | `build` thread | Pushes the branch, opens a PR using the risk body, ties the run URL via `subject()`, and reports any secret files tracked in git. |
-| `merge` | Code step (+ `build`) | Auto-merges only when there are no tracked secrets, final checks passed, test status is `PASSED` (if run), CodeRabbit left 0 blockers, risk verdict is not `Block`, and `unchecked` is empty. Waits up to 1 hour for GitHub PR checks, reads CodeRabbit's serious PR comments, gives the builder one fix and check pass if needed (updating `verifiedSha`/`mergeTargetSha`), checks that live GitHub PR head SHA matches `expectedSha`, and merges atomically via GitHub REST API with `sha`. Doubts ask the owner (or run `mergecheck` at night). Tracked secrets always wait for the owner. |
+| `merge` | Code step (+ `build`) | Auto-merges only when there are no tracked secrets, final checks passed (or no checks are configured, reported as `none configured`), test status is `PASSED` (if run), CodeRabbit left 0 blockers, risk verdict is not `Block`, and `unchecked` is empty. Waits up to 1 hour for GitHub PR checks, reads CodeRabbit's serious PR comments, gives the builder one fix and check pass if needed (updating `verifiedSha`/`mergeTargetSha`), checks that live GitHub PR head SHA matches `expectedSha`, and merges atomically via GitHub REST API with `sha`. Doubts ask the owner (or run `mergecheck` at night). Tracked secrets always wait for the owner. |
 | `deploy` | New `build` thread | Runs for web projects after merge unless `deploy: false` is set. Asks subdomain and public vs login once per project under `pragnyalabs.com` and saves the answer in `settings.json`. |
 | `cleanup`, `usage`, `metrics` | Code step | Removes read-only worktrees (and the build worktree once merged), writes `time-and-tokens.md` from T3's SQLite turn records, appends a JSON line to `metrics.jsonl`, and prepends the run outcome to `decided-for-you.md` when decisions were taken automatically. |
 
@@ -155,13 +155,13 @@ Deterministic checks and merge rules live in [`workflow/lib/guards.mjs`](workflo
 
 | Guard | Mechanism |
 |---|---|
-| Base-branch trust boundary | `setup` reads `hotZones`, `checks`, and `.t3/services.yaml` from `baseRef` (via `git show`), not the working copy. A feature branch or stray local file cannot weaken checks or clear hot-zone paths. |
-| Hot-zone risk floor | Built-in patterns match auth/session/oauth/jwt/rbac/crypto/webhooks, billing/payments/stripe/checkout/pricing, migrations/schemas, and `.github/workflows/`, `nginx`, `Dockerfile`, `docker-compose`, `wrangler.*`, `caddy`, `systemd`, `hooks/`, and secrets, plus repo-defined `hotZones` globs. Touching any match forces `high` risk (two parallel cross-vendor reviewers, a reachability/taint security checklist, and `deep` QA). |
+| Base-branch trust boundary | `setup` reads `hotZones`, `checks`, and `.t3/services.yaml` from `baseRef` (via `git show`), not the working copy. When `baseRef` names a trusted base branch such as `main`, a feature branch or stray local file cannot weaken checks or clear hot-zone paths (omitting `baseRef` defaults to the currently checked-out branch). |
+| Hot-zone risk floor | Built-in patterns match auth/session/oauth/jwt/rbac/crypto/webhooks, billing/payments/stripe/checkout/pricing, migrations/schemas, and `.github/workflows/`, `nginx`, `Dockerfile`, `docker-compose`, `wrangler.*`, `caddy`, `systemd`, `hooks/`, and secrets, plus repo-defined `hotZones` globs. A match before review forces `high` risk (adding a reachability/taint security checklist, `deep` QA, and a second parallel reviewer when `review` and `review2` resolve to different provider accounts). A hot-zone edit introduced later (during CodeRabbit, polish, or test fixes) raises effective risk and QA depth to `deep` without restarting review. |
 | Deterministic check receipts | Commands resolve in order: `.t3/harness.json` `checks`, `.t3/services.yaml` `checks`, `package.json` (`typecheck`, `lint`, `test`, ignoring watch scripts), then `uv run pytest` when `tests/` and a `pyproject.toml` mentioning `pytest` exist. A receipt counts only if the worktree stays clean (`git status --porcelain` empty) and `HEAD` does not move during the run. |
 | Diff-growth guard | Stops the review-fix loop early when fixes add at least 200 lines and push the diff above 1.5x the initial build size (or reach 400 lines when the initial diff was 0). |
 | Read-only worktree guard | After `review`, `review2`, `polish`, `test`, `risk`, and `mergecheck`, dirty edits are stashed as `harness/readonly-edit-<step>` and `HEAD` drift is flagged in `notRun`. |
 | Exact-commit atomic merge | Verifies the live GitHub PR head SHA equals `verifiedSha` (or `mergeTargetSha` on an explicit override) and sends `-f sha=<expectedSha>` to GitHub's REST merge endpoint using the repo's allowed merge method (`merge`, `squash`, or `rebase`). Late pushes cannot bypass verification. |
-| Usage-limit routing | Uses [`harness/fallbacks.json`](harness/fallbacks.json) (`byModel`, `checkers`, `anyModel`), T3's live usage readings, and shared `limits/` store marks (older marks yield to newer readings showing quota). A hit swaps the same thread to a stand-in, keeping its worktree and progress; when every allowed account is out, the step sleeps until reset (up to 12 waits) and returns to the primary model afterward. Checkers never run on the model that finished the build or plan. A separate `limit-watchdog` workflow runs every 5 minutes for user-started threads and paused runs. |
+| Usage-limit routing | Uses [`harness/fallbacks.json`](harness/fallbacks.json) (`byModel`, `checkers`, `anyModel`), T3's live usage readings, and shared `limits/` store marks (older marks yield to newer readings showing quota). A hit swaps the same thread to a stand-in, keeping its worktree and progress; when every allowed account is out, the step sleeps until reset (up to 12 waits) and returns to the primary model afterward. Checkers avoid the model that finished the build or plan when another allowed model is available; otherwise the checker falls back to its primary model (recorded under `modelSwaps`), while night-time `mergecheck` still refuses to approve on a model that touched the code. A separate `limit-watchdog` workflow runs every 5 minutes for user-started threads and paused runs. |
 | Concurrency pools and locks | All runs share provider account pools (`DEFAULT_POOLS`: `claudeAgent: 4`, `codex: 3`, `antigravity: 3`, `cursor: 2`, and `3` for other providers; override in `~/.t3/harness/pools.json`). Setting `"lock": true` serializes build-to-merge per repository; `"lock": "<name>"` serializes across repositories sharing that name. |
 
 ## Running unattended
@@ -209,11 +209,11 @@ Start a run from the CLI:
 
 ```sh
 t3 workflow start harness \
-  --input '{"project":"/abs/path/to/project","task":"What to build"}' \
+  --input '{"project":"/abs/path/to/project","task":"What to build","baseRef":"main"}' \
   --key my-project-$(date +%s)
 ```
 
-Optional input keys: `harness` (preset name), `models` (profile name), `baseRef` (branch), `thread` (existing explore thread ID), `autopilot` (boolean), `deploy` (`false` skips deploy), `lock` (`true` for repo lock or a string lock name), and `notifyThread` (thread ID for status messages).
+Optional input keys: `harness` (preset name), `models` (profile name), `baseRef` (trusted base branch; defaults to the currently checked-out branch), `thread` (existing explore thread ID), `autopilot` (boolean), `deploy` (`false` skips deploy), `lock` (`true` for repo lock or a string lock name), and `notifyThread` (thread ID for status messages).
 
 ### Preparing a project (worktree setup)
 
