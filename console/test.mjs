@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 const read = (rel) => JSON.parse(readFileSync(new URL(rel, import.meta.url)));
 const full = read("../harness/harnesses/full.json");
 const quick = read("../harness/harnesses/quick.json");
+const bug = read("../harness/harnesses/bug.json");
 const profiles = Object.fromEntries(["default", "quick", "v5"].map((n) => [n, read(`../harness/models/${n}.json`)]));
 // Same as the server's loadChain: follow "inherits" up to the root.
 const effectiveProfile = (n) => (profiles[n].inherits ? mergeChain(effectiveProfile(profiles[n].inherits), profiles[n]) : profiles[n]);
@@ -25,6 +26,7 @@ test("diff is the inverse of merge", () => {
 test("the shipped harnesses are valid, a broken one is not", () => {
   assert.equal(validateConfig(full), null);
   assert.equal(validateConfig(mergeChain(full, quick)), null);
+  assert.equal(validateConfig(mergeChain(full, bug)), null);
   const mode = structuredClone(full); mode.runtimeModes = { build: "yolo" };
   assert.match(validateConfig(mode), /permission mode/);
   const limit = structuredClone(full); limit.limits.reviewRounds = 21;
@@ -46,6 +48,12 @@ test("new settings validate, and older harness files still pass", () => {
   assert.equal(validateConfig(over), null);
   over.roles.nope = {};
   assert.match(validateConfig(over), /nope/);
+  const guarded = structuredClone(full); guarded.hotZones = ["src/auth/**"]; guarded.checks = ["pnpm test"];
+  assert.equal(validateConfig(guarded), null);
+  guarded.hotZones = "src/auth/**";
+  assert.match(validateConfig(guarded), /hotZones/);
+  const badChecks = structuredClone(full); badChecks.checks = [123];
+  assert.match(validateConfig(badChecks), /checks/);
 });
 
 test("shipped model profiles are valid after inherits, a broken one is not", () => {

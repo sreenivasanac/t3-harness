@@ -71,6 +71,8 @@ export function validateConfig(cfg) {
   for (const s of Object.keys(cfg.stages ?? {})) if (typeof cfg.stages[s] !== "boolean") return `stage "${s}" must be on or off`;
   if (cfg.autopilot !== undefined && typeof cfg.autopilot !== "boolean") return "autopilot must be on or off";
   if (cfg.deploy !== undefined && typeof cfg.deploy !== "boolean") return "deploy must be on or off";
+  if (cfg.hotZones !== undefined && (!Array.isArray(cfg.hotZones) || cfg.hotZones.some((x) => typeof x !== "string"))) return "hotZones must be a list of globs";
+  if (cfg.checks !== undefined && (!Array.isArray(cfg.checks) || cfg.checks.some((x) => typeof x !== "string"))) return "checks must be a list of commands";
   for (const l of LIMITS) {
     const n = cfg.limits?.[l];
     if (n === undefined && OPTIONAL_LIMITS.includes(l)) continue;
@@ -156,7 +158,7 @@ export function stepRole(name) {
 
 // Code steps worth a row of their own. The rest (picking a model, queueing for a slot, noting that the owner is away)
 // is bookkeeping between the agents and questions.
-const MAIN_CODE_STEPS = ["preflight", "merge"];
+const MAIN_CODE_STEPS = ["preflight", "checks-build", "check-merge-sha", "merge"];
 
 // True for a step a person follows a run by: an agent, a question, a wait, or anything that has not simply completed,
 // so a failed or stuck bookkeeping step still shows.
@@ -220,8 +222,9 @@ export const WORKFLOW_STEPS = [
   { id: "design", label: "Mockups (UI tasks)", kind: "agent", stage: "design", role: "design", prompt: "design", match: "must(`design-v" },
   { id: "approve", label: "Plan approval", kind: "ask", stage: "planApproval", role: null, prompt: null, match: "askOwner(`approve-v" },
   { id: "build", label: "Build", kind: "agent", stage: "build", role: "build", prompt: "build", match: 'must("build"' },
-  { id: "review", label: "Cross-vendor review, fixed by the builder", kind: "agent", stage: null, role: "review", prompt: "review", match: "reviewer(`review-" },
   { id: "simplify", label: "Simplify", kind: "agent", stage: "simplify", role: "build", prompt: "simplify", match: 'maybe("simplify"' },
+  { id: "checks", label: "Deterministic project checks", kind: "code", stage: null, role: null, prompt: null, match: 'runChecks("checks-build"' },
+  { id: "review", label: "Cross-vendor review, fixed by the builder", kind: "agent", stage: null, role: "review", prompt: "review", match: "reviewer(`review-" },
   { id: "scope", label: "Out-of-scope fixes", kind: "agent", stage: null, role: "build", prompt: "fix", match: 'handleScope("scope"' },
   { id: "coderabbit", label: "CodeRabbit", kind: "agent", stage: "coderabbit", role: "build", prompt: "coderabbit", match: 'maybe("coderabbit"' },
   { id: "polish", label: "UI polish (UI tasks)", kind: "agent", stage: "polish", role: "polish", prompt: "polish", match: 'maybe("polish-1"' },

@@ -15,7 +15,9 @@ Rules:
 - The bar: would the next agent get this wrong without the note? A mistake that a check added in this run now catches needs no note; delete an older note that such a check now covers.
 - A fact goes in only if the next agent wouldn't quickly find it in the code, README or tests, and it will still be true next time. No task-specific detail, no status, no praise.
 - Read each file first. Merge with what is there: correct a line that turned out wrong, delete one whose file or command no longer exists, and keep each fact in one place.
-- A mistake that came back despite a note becomes a suggested check, not a longer note.
+- A mistake that came back despite a note becomes a suggested check (prefer writing the rule or test in `fix.md` when it fits), not a longer note.
+- Agent-to-agent review chatter never becomes memory; keep only durable repo facts and owner-confirmed decisions.
+- Preserve dismissal reasons in `ignored.md` so dismissed findings stay dismissed.
 - One fact per bullet, with the date (`{{date}}`) in brackets at its end. Name files and commands exactly.
 - An answer marked as decided by the harness was not the owner's: it stays out of `preferences.md`.
 - Name a key, never its value: no secret, token, password or `.env` contents.

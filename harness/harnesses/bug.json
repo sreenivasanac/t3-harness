@@ -1,0 +1,21 @@
+{
+  "description": "Bug fixes: explore, quick root-cause plan, reproduce with a failing test first, minimal fix, cross-vendor review, CodeRabbit, test, PR and merge. Skips clarifying questions, approval, mockups and polish.",
+  "inherits": "full",
+  "models": "default",
+  "buildNotes": "This is a bug fix: first write or run a failing test that reproduces the bug (prove it fails before changing production code), trace the causal chain (diagnosing-bugs skill), apply the minimal root-cause fix, and prove the test passes.",
+  "stages": {
+    "clarify": false,
+    "decisions": false,
+    "planCheck": false,
+    "planApproval": false,
+    "design": false,
+    "simplify": false,
+    "polish": false,
+    "verify": false
+  },
+  "limits": {
+    "planVersions": 1,
+    "reviewRounds": 2,
+    "testRounds": 1
+  }
+}

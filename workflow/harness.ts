@@ -1,7 +1,7 @@
-// Multi-model coding harness (v14), modelled on the Vorflux flow:
+// Multi-model coding harness (v15), modelled on the Vorflux flow:
 //   triage (picks the preset) -> preflight -> explore -> clarifying questions -> plan -> decisions -> plan check -> mockups or options -> approval
-//   -> build (worktree) -> cross-vendor review/fix loop -> simplify -> out-of-scope fixes -> CodeRabbit -> UI polish
-//   -> test/fix loop -> CodeRabbit Verify -> PR description with a risk score -> project memory -> PR -> merge -> deploy
+//   -> build (worktree) -> hot-zone risk floor -> simplify -> deterministic checks -> cross-vendor review/fix loop -> out-of-scope fixes -> CodeRabbit -> UI polish
+//   -> test/fix loop (fast or deep QA) -> CodeRabbit Verify -> parallel risk + project memory -> PR -> exact-commit merge -> deploy
 // Every code-changing step comes before the test loop, so the commit that was tested is the one that ships. The one
 // exception: serious CodeRabbit comments on the pull request are fixed and checked again before the merge.
 //
@@ -36,6 +36,7 @@ import { threadLimit, configureThread, notifyThread, workflowShow } from "./lib/
 import { addFindings, seriousComments, seriousInReviews } from "./lib/findings.mjs";
 import { runReport } from "./lib/run-report.mjs";
 import { readQuietHours, quietAt, decision, decisionsList } from "./lib/owner-away.mjs";
+import { effectiveRisk, diffGrowthExceeded, parseServicesYaml, formatServicesNote, detectChecks, readinessWarnings, parseCodeRabbitOutput, formatMetricRow, HOT_ZONE_SECURITY_FOCUS } from "./lib/guards.mjs";
 
 const { workflow, step, agent, ask, sleep, stop, title, tags, subject, store, pullRequests, within } = T3;
 
@@ -60,7 +61,16 @@ const ROLES = ["explore", "plan", "design", "build", "review", "test"];
 const ROLE_FALLBACK = { planReview: "review", polish: "review", risk: "review", review2: "risk", memory: "explore", planReview2: "risk", triage: "explore" };
 const DEFAULT_PROFILE = "default";
 // The task types triage sorts a task into; the triage prompt maps each to a preset.
-const TASK_TYPES = ["new-app", "live-app-change", "redesign", "library-design", "setup", "small-fix"];
+const TASK_TYPES = ["new-app", "live-app-change", "redesign", "library-design", "setup", "bug-fix", "small-fix"];
+// Minimum build diff size (added + deleted lines) before running the optional simplify pass.
+const SIMPLIFY_MIN_LINES = 80;
+// Append-only run outcome log in project memory for regret-free merge tracking.
+const METRICS_FILE = "metrics.jsonl";
+// Maximum output characters kept per deterministic check command (head + tail).
+const CHECK_OUTPUT_MAX = 3000;
+const CHECK_TIMEOUT_MS = 5 * 60_000;
+const CODERABBIT_TIMEOUT_MS = 30 * 60_000;
+const execFileAsync = promisify(execFile);
 // Project notes triage reads, cut to this many characters so the cheap model answers in under a minute.
 const TRIAGE_NOTES_MAX = 8000;
 // Stages triage may never drop: only a preset, a project file or the owner turns these off.
@@ -145,6 +155,95 @@ const git = (cwd, args) => execFileSync("git", ["-C", cwd, ...args], { encoding:
 // The owner's login shell, so tools installed under ~/.local/bin or Homebrew are found from T3's server.
 const sh = (cmd, cwd) => execFileSync("/bin/zsh", ["-lc", cmd], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 60000 }).trim();
 const ok = (cmd, cwd) => { try { sh(cmd, cwd); return true; } catch { return false; } };
+// Asynchronous shell runner for long or server-touching steps so the T3 server event loop never blocks.
+async function runSh(cmd, cwd, timeoutMs = 60_000) {
+  try {
+    const { stdout, stderr } = await execFileAsync("/bin/zsh", ["-lc", cmd], { cwd, encoding: "utf8", timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024 });
+    return { ok: true, code: 0, stdout: stdout ?? "", stderr: stderr ?? "" };
+  } catch (e) {
+    return { ok: false, code: typeof e.code === "number" ? e.code : 1, stdout: String(e.stdout ?? ""), stderr: String(e.stderr ?? e.message ?? "") };
+  }
+}
+const clipOutput = (text, limit = CHECK_OUTPUT_MAX) => {
+  const s = String(text ?? "").trim();
+  if (s.length <= limit) return s;
+  const half = Math.floor((limit - 40) / 2);
+  return `${s.slice(0, half)}\n... [truncated ${s.length - limit} chars] ...\n${s.slice(-half)}`;
+};
+function readFromBaseOrWorktree(project, baseRef, relPath) {
+  try { return git(project, ["show", `${baseRef}:${relPath}`]); } catch {}
+  const full = join(project, relPath);
+  return existsSync(full) ? readFileSync(full, "utf8") : null;
+}
+function changedFilesBetween(project, baseRef, branch) {
+  const raw = git(project, ["diff", "--name-only", `${baseRef}...${branch}`]);
+  return raw ? raw.split("\n").map((l) => l.trim()).filter(Boolean) : [];
+}
+function countDiffLines(project, baseRef, branch) {
+  const raw = git(project, ["diff", "--numstat", `${baseRef}...${branch}`]);
+  if (!raw) return 0;
+  let total = 0;
+  for (const line of raw.split("\n")) {
+    const [a, b] = line.split("\t");
+    if (/^\d+$/.test(a)) total += Number(a);
+    if (/^\d+$/.test(b)) total += Number(b);
+  }
+  return total;
+}
+function hasPlaywrightChromium() {
+  for (const dir of [join(homedir(), "Library", "Caches", "ms-playwright"), join(homedir(), ".cache", "ms-playwright")]) {
+    try { if (readdirSync(dir).some((e) => e.startsWith("chromium"))) return true; } catch {}
+  }
+  return false;
+}
+async function runProjectChecks(worktreePath, commands) {
+  if (!commands.length || !worktreePath || !existsSync(worktreePath)) return { ok: true, results: [] };
+  const results = [];
+  let allOk = true;
+  for (const command of commands) {
+    const r = await runSh(command, worktreePath, CHECK_TIMEOUT_MS);
+    if (!r.ok) allOk = false;
+    results.push({ command, exitCode: r.code, output: clipOutput(`${r.stdout}\n${r.stderr}`) });
+  }
+  return { ok: allOk, results };
+}
+const formatCheckFailures = (checksRes) =>
+  checksRes.results.filter((r) => r.exitCode !== 0).map((r) => `Command: ${r.command} (exit ${r.exitCode})\n${r.output}`).join("\n\n");
+function guardReadOnlyWorktree(project, worktreePath, branch, stepName) {
+  if (!worktreePath || !existsSync(worktreePath)) return { clean: true, detail: "" };
+  const dirty = git(worktreePath, ["status", "--porcelain"]);
+  let head = "";
+  let expected = "";
+  try { head = git(worktreePath, ["rev-parse", "HEAD"]); expected = git(project, ["rev-parse", `refs/heads/${branch}`]); } catch {}
+  if (!dirty && (!head || !expected || head === expected)) return { clean: true, detail: "" };
+  const reasons = [];
+  if (dirty) {
+    try { git(worktreePath, ["stash", "push", "-u", "-m", `harness/readonly-edit-${stepName}`]); reasons.push(`modified files stashed as harness/readonly-edit-${stepName}`); }
+    catch { reasons.push("worktree left dirty (stash failed)"); }
+  }
+  if (head && expected && head !== expected) reasons.push(`HEAD moved from ${expected.slice(0, 7)} to ${head.slice(0, 7)}`);
+  return { clean: false, detail: `${stepName} (read-only) touched its worktree: ${reasons.join("; ")}` };
+}
+async function runCodeRabbitCli(worktreePath, baseRef, artifacts) {
+  const rawPath = join(artifacts, "coderabbit-raw.jsonl");
+  if (!worktreePath || !existsSync(worktreePath)) return { rawPath, completed: false, hasFindings: false, findingCount: 0, summary: "worktree missing" };
+  let mergeBase = baseRef;
+  try { mergeBase = git(worktreePath, ["merge-base", baseRef, "HEAD"]); } catch {}
+  const bin = (await runSh("command -v cr-review", worktreePath)).ok ? "cr-review" : "coderabbit review";
+  const r = await runSh(`${bin} --deep --agent --committed --base-commit "${mergeBase}"`, worktreePath, CODERABBIT_TIMEOUT_MS);
+  const combined = [r.stdout, r.stderr].filter(Boolean).join("\n");
+  writeFileSync(rawPath, combined);
+  const parsed = parseCodeRabbitOutput(combined, r.code);
+  return { rawPath, ...parsed };
+}
+async function getPrHeadSha(prUrl) {
+  const m = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/.exec(String(prUrl ?? ""));
+  if (!m) return null;
+  try {
+    const { stdout } = await execFileAsync("/bin/zsh", ["-lc", 'gh api "$1" --jq .head.sha', "zsh", `repos/${m[1]}/pulls/${m[2]}`], { encoding: "utf8", timeout: 60_000 });
+    return stdout.trim() || null;
+  } catch { return null; }
+}
 
 const projectOf = (payload) => resolve(payload.project.replace(/^~(?=\/|$)/, homedir()));
 const runFolder = (project, runId) => join(project, ".t3", "harness", "runs", runId);
@@ -221,16 +320,27 @@ function setupRun(payload, runId, routed) {
   });
   const notes = readdirSync(memory).filter((f) => f.endsWith(".md")).sort()
     .map((f) => `### ${f}\n${readFileSync(join(memory, f), "utf8")}`).join("\n\n").slice(0, TRIAGE_NOTES_MAX);
+  // Read hot-zone globs, explicit checks, and optional services.yaml from baseRef first so a branch cannot weaken its own gates.
+  const baseLocalText = readFromBaseOrWorktree(project, baseRef, ".t3/harness.json");
+  let baseLocal = local;
+  if (baseLocalText) { try { baseLocal = JSON.parse(baseLocalText); } catch {} }
+  const baseHotZones = Array.isArray(baseLocal.hotZones) ? baseLocal.hotZones.filter((g) => typeof g === "string") : [];
+  const baseChecks = Array.isArray(baseLocal.checks) ? baseLocal.checks : undefined;
+  const servicesText = readFromBaseOrWorktree(project, baseRef, ".t3/services.yaml");
+  const services = servicesText ? parseServicesYaml(servicesText) : null;
+  const checks = detectChecks(project, { baseConfig: { checks: baseChecks }, services });
+  const servicesNote = formatServicesNote(services);
   return {
     project, name, artifacts, memory, sharedMemory: SHARED_MEMORY, date: new Date().toISOString().slice(0, 10), baseRef, harness,
     config: JSON.stringify(config), settings: JSON.stringify(readJson(join(memory, SETTINGS_FILE))), prompts,
     presets, notes, chosen: !!(routed ?? payload.harness ?? local.harness),
+    checks, baseHotZones, servicesNote,
   };
 }
 
 // Checks, in the first minute, what would otherwise fail hours later. `stopNow` problems end the run;
-// `missing` ones turn the steps that need them off, after asking.
-async function preflight(project, cfg) {
+// `missing` ones turn the steps that need them off, after asking; `warnings` are non-blocking readiness notes.
+async function preflight(project, cfg, info = {}) {
   const stopNow = [];
   const missing = [];
   if (!ok("git rev-parse --verify HEAD", project)) stopNow.push("the repository has no commit yet: commit once, then start the run again");
@@ -240,7 +350,13 @@ async function preflight(project, cfg) {
   if (cfg.stages.coderabbit && !ok("coderabbit auth status")) missing.push({ what: "CodeRabbit is not signed in (`coderabbit auth login`)", stages: ["coderabbit", "verify"] });
   if (cfg.stages.pr && !ok("gh auth status")) missing.push({ what: "the GitHub CLI is not signed in (`gh auth login`)", stages: ["pr", "merge", "deploy"] });
   if (cfg.stages.pr && !sh("git remote", project)) missing.push({ what: "the repository has no git remote", stages: ["pr", "merge", "deploy"] });
-  return { stopNow, missing };
+  const warnings = readinessWarnings({
+    hasTestingMd: info.memory ? existsSync(join(info.memory, "testing.md")) : false,
+    checks: info.checks ?? [],
+    hasUiStages: !!(cfg.stages.polish || cfg.stages.verify),
+    hasPlaywrightChromium: hasPlaywrightChromium(),
+  });
+  return { stopNow, missing, warnings };
 }
 
 // Agent steps run inside a T3 project, so a folder T3 does not know fails at explore. Adds it as a project
@@ -383,10 +499,30 @@ const Setup = Schema.Struct({
   notes: Schema.String,
   // True when the run, the project file or triage named the harness: triage then does not run (again).
   chosen: Schema.Boolean,
+  checks: Schema.Array(Schema.String),
+  baseHotZones: Schema.Array(Schema.String),
+  servicesNote: Schema.String,
 });
 const Preflight = Schema.Struct({
   stopNow: Schema.Array(Schema.String),
   missing: Schema.Array(Schema.Struct({ what: Schema.String, stages: Schema.Array(Schema.String) })),
+  warnings: Schema.Array(Schema.String),
+});
+const CheckResult = Schema.Struct({ command: Schema.String, exitCode: Schema.Number, output: Schema.String });
+const ChecksOut = Schema.Struct({ ok: Schema.Boolean, results: Schema.Array(CheckResult) });
+const HotZonesOut = Schema.Struct({
+  risk: Schema.Literals(["low", "medium", "high"]),
+  bumped: Schema.Boolean,
+  matched: Schema.Array(Schema.String),
+  diffLines: Schema.Number,
+});
+const GuardOut = Schema.Struct({ clean: Schema.Boolean, detail: Schema.String });
+const CodeRabbitCliOut = Schema.Struct({
+  rawPath: Schema.String,
+  completed: Schema.Boolean,
+  hasFindings: Schema.Boolean,
+  findingCount: Schema.Number,
+  summary: Schema.String,
 });
 const TriageOut = Schema.Struct({
   taskType: Schema.Literals(TASK_TYPES),
@@ -529,7 +665,7 @@ const LimitMark = Schema.Struct({ resetAt: Schema.String, seenAt: Schema.String 
 workflow(
   "harness",
   {
-    version: 14,
+    version: 15,
     payload: Schema.Struct({
       project: Schema.String,
       task: Schema.String,
@@ -597,6 +733,7 @@ workflow(
     const base = {
       task: payload.task, project, artifacts: setup.artifacts, memory: setup.memory, shared_memory: setup.sharedMemory,
       date: setup.date, baseRef: setup.baseRef, name: setup.name, subdomain_root: SUBDOMAIN_ROOT,
+      services_note: setup.servicesNote,
     };
     const brief = (name, vars = {}) => render(`${setup.prompts.common}\n\n${setup.prompts[name]}`, { ...base, ...vars });
     const roleOf = (r) => cfg.roles[r] ?? (ROLE_FALLBACK[r] ? roleOf(ROLE_FALLBACK[r]) : undefined);
@@ -629,9 +766,10 @@ workflow(
     // The other reviewer's model on the high-risk plans that get two: the one picked for it this round, else its
     // profile's, so one model doesn't review twice.
     const reviewerOn = new Map(); // review or review2 -> the model picked for it in this round
+    let effectivePlanRisk = null; // bumped by hot-zone paths after build
     const otherReviewer = (role) => {
       const other = { review: "review2", review2: "review" }[role];
-      const model = other && plan.value.risk === "high" ? reviewerOn.get(other) ?? roleOf(other)?.model : null;
+      const model = other && (effectivePlanRisk ?? plan.value.risk) === "high" ? reviewerOn.get(other) ?? roleOf(other)?.model : null;
       return model && model !== roleOf(role)?.model ? [model] : [];
     };
     const avoidFor = (role) => (CHECKS_PLAN.includes(role) ? [...plannedWith] : CHECKS_BUILD.includes(role) ? [...builtWith, ...otherReviewer(role)] : []);
@@ -919,6 +1057,7 @@ workflow(
       });
     // 0. Triage: a cheap model sorts the task into a type and picks the preset (and stages to drop) it needs.
     // One card shows the pick; autopilot and away mode accept it. Skipped when the run or project names a harness.
+    let triageTaskType = null;
     if (!setup.chosen && stages.triage !== false) {
       const t = yield* maybe("triage", {
         ...newThread("triage"),
@@ -932,6 +1071,7 @@ workflow(
         timeout: "5 minutes",
       });
       if (t) {
+        triageTaskType = t.value.taskType;
         const known = setup.presets.map((p) => p.name);
         const picked = known.includes(t.value.preset) ? t.value.preset : setup.harness;
         const routeTo = (name) => (name === setup.harness ? Effect.succeed(setup) : step(`setup-${name}`, { returns: Setup }, Effect.sync(() => setupRun(payload, run.id, name))));
@@ -959,8 +1099,9 @@ workflow(
     const laterCap = cfg.limits.laterQuestions ?? DEFAULT_LATER_QUESTIONS;
 
     // 0b. Preflight: problems that would otherwise surface hours into the run.
-    const pre = yield* step("preflight", { returns: Preflight }, Effect.promise(() => preflight(project, { ...cfg, baseRef: payload.baseRef })));
+    const pre = yield* step("preflight", { returns: Preflight }, Effect.promise(() => preflight(project, { ...cfg, baseRef: payload.baseRef }, { memory: setup.memory, checks: setup.checks })));
     if (pre.stopNow.length) return yield* stop(`preflight: ${pre.stopNow.join("; ")}`);
+    const readiness = pre.warnings ?? [];
     for (const [i, m] of pre.missing.entries()) {
       const said = yield* choose(`preflight-${i + 1}`, "setup", `Before starting: ${m.what}. Continue without it?`, { turnsOff: m.stages }, [
         { value: "Continue without it", description: `Recommended. These steps are skipped: ${m.stages.join(", ")}`, recommended: true },
@@ -1243,6 +1384,42 @@ workflow(
     const fix = (name, label, findings) =>
       must(name, { thread: buildThread, brief: brief("fix", { label, findings }), returns: Summary, timeout: "3 hours" });
     const unchecked = []; // fixes made in the last round of a loop, which nothing checked again
+    const runChecks = (name) =>
+      setup.checks.length > 0 && !branchProblem
+        ? step(name, { returns: ChecksOut }, Effect.promise(() => runProjectChecks(build.value.worktreePath, setup.checks)))
+        : Effect.succeed({ ok: true, results: [] });
+    const guardReadOnly = (name, wt) =>
+      Effect.gen(function* () {
+        if (!wt || branchProblem) return;
+        const g = yield* step.try(`guard-${name}`, { returns: GuardOut }, Effect.sync(() => guardReadOnlyWorktree(project, wt, branch, name)));
+        if (g.outcome === "done" && !g.value.clean) notRun.push(g.value.detail);
+      });
+
+    // Hot-zone risk floor (read from baseRef config + DEFAULT_HOT_ZONES) and initial diff size.
+    const hz = branchProblem
+      ? { risk: plan.value.risk ?? "medium", bumped: false, matched: [], diffLines: 0 }
+      : yield* step("hot-zones", { returns: HotZonesOut }, Effect.sync(() => {
+          const files = changedFilesBetween(project, setup.baseRef, branch);
+          const diffLines = countDiffLines(project, setup.baseRef, branch);
+          return { ...effectiveRisk(plan.value.risk ?? "medium", files, setup.baseHotZones), diffLines };
+        }));
+    const buildDiffLines = hz.diffLines;
+    effectivePlanRisk = hz.risk;
+    const qaMode = effectivePlanRisk === "high" || ["new-app", "redesign"].includes(triageTaskType) ? "deep" : "fast";
+    const securityFocus = hz.matched.length ? `${HOT_ZONE_SECURITY_FOCUS}\nMatched hot-zone files: ${hz.matched.join(", ")}` : "";
+
+    // 3b. Simplify before review and checks, so every edited line is reviewed and tested. Skip on tiny diffs.
+    if (stages.simplify && buildDiffLines >= SIMPLIFY_MIN_LINES) {
+      yield* maybe("simplify", { thread: buildThread, brief: brief("simplify"), returns: Summary, timeout: "1 hour" });
+    }
+
+    // 3c. Deterministic checks (typecheck / lint / test) before spending review tokens.
+    let checksRes = yield* runChecks("checks-build");
+    if (!checksRes.ok) {
+      yield* fix("fix-checks-build", "deterministic checks failed after build", formatCheckFailures(checksRes));
+      checksRes = yield* runChecks("checks-build-2");
+      if (!checksRes.ok) unchecked.push(...checksRes.results.filter((r) => r.exitCode !== 0).map((r) => `check failed: ${r.command} (exit ${r.exitCode})`));
+    }
 
     // 4. Cross-vendor review, each round in a fresh worktree of the build branch. Every round's real findings
     // are fixed, the last one too; the builder's reasons for leaving a finding go to the next reviewer.
@@ -1306,13 +1483,19 @@ workflow(
       return lines.length ? `Already recorded outside this task, with what was decided. Leave these out of \`outOfScope\`, in any wording:\n${lines.join("\n")}` : "";
     };
 
-    // The plan's risk sets the review: low gets one round; high gets a second reviewer from another vendor each round.
-    const planRisk = plan.value.risk ?? "medium";
-    const reviewRounds = planRisk === "low" ? Math.min(1, cfg.limits.reviewRounds) : cfg.limits.reviewRounds;
+    // Effective risk (planner rating floored by hot-zone paths): low gets one round; high gets two vendors each round.
+    const reviewRounds = effectivePlanRisk === "low" ? Math.min(1, cfg.limits.reviewRounds) : cfg.limits.reviewRounds;
+    let prevReviewSha = branchProblem ? setup.baseRef : yield* step("review-sha-0", { returns: Schema.String }, Effect.sync(() => git(project, ["rev-parse", `refs/heads/${branch}`])));
     const reviewer = (name, role, r) =>
       must(name, {
         ...newThread(role),
-        brief: brief("review", { ...planVars, round: r, branch, previous, known: knownScope() }),
+        brief: brief("review", {
+          ...planVars, round: r, branch, previous, known: knownScope(),
+          security_focus: securityFocus,
+          round_scope: r >= 2
+            ? `Round ${r} focus: first verify round ${r - 1}'s findings against the code, then review ONLY the new diff since round ${r - 1} (\`git diff ${prevReviewSha}...HEAD\`) for regressions. Do not re-open unchanged lines from round 1 unless a new bug was introduced.`
+            : "",
+        }),
         workspace: { type: "worktree", baseRef: branch },
         returns: ReviewOut,
         timeout: "2 hours",
@@ -1320,8 +1503,10 @@ workflow(
     for (let r = 1; r <= reviewRounds; r++) {
       reviewerOn.clear();
       // A second reviewer only counts when it runs on another provider account than the first.
-      if (planRisk === "high" && roleOf("review2")?.instanceId !== roleOf("review")?.instanceId) {
+      if (effectivePlanRisk === "high" && roleOf("review2")?.instanceId !== roleOf("review")?.instanceId) {
         const [a, b] = yield* Effect.all([reviewer(`review-${r}`, "review", r), reviewer(`review-${r}-b`, "review2", r)], { concurrency: 2 });
+        yield* guardReadOnly(`review-${r}`, a.value.worktree);
+        yield* guardReadOnly(`review-${r}-b`, b.value.worktree);
         review = {
           ...a,
           value: {
@@ -1330,7 +1515,10 @@ workflow(
             outOfScope: [...(a.value.outOfScope ?? []), ...(b.value.outOfScope ?? [])],
           },
         };
-      } else review = yield* reviewer(`review-${r}`, "review", r);
+      } else {
+        review = yield* reviewer(`review-${r}`, "review", r);
+        yield* guardReadOnly(`review-${r}`, review.value.worktree);
+      }
       const outside = review.value.outOfScope ?? [];
       scope.push(...outside.filter((x) => !x.setup));
       // Asked now, so the next round and the later steps can use the answer.
@@ -1338,31 +1526,57 @@ workflow(
       const open = review.value.findings.filter((f) => f.severity !== "minor");
       if (review.value.verdict === "clean" || open.length === 0) break;
       const fixed = yield* fix(`fix-review-${r}`, `review round ${r}`, JSON.stringify(review.value.findings, null, 2));
+      const postReviewChecks = yield* runChecks(`checks-review-${r}`);
+      const postReviewState = yield* step(`review-sha-${r}`, { returns: Schema.Struct({ sha: Schema.String, lines: Schema.Number }) }, Effect.sync(() => ({
+        sha: git(project, ["rev-parse", `refs/heads/${branch}`]),
+        lines: countDiffLines(project, setup.baseRef, branch),
+      })));
+      prevReviewSha = postReviewState.sha;
+      if (diffGrowthExceeded(buildDiffLines, postReviewState.lines)) {
+        const msg = `review: stopped early after round ${r} because fixes grew the diff from ${buildDiffLines} to ${postReviewState.lines} lines`;
+        scopeLog.push(`- ${msg}`);
+        unchecked.push(msg);
+        break;
+      }
+      if (!postReviewChecks.ok && r === reviewRounds) {
+        unchecked.push(...postReviewChecks.results.filter((x) => x.exitCode !== 0).map((x) => `check failed after review ${r}: ${x.command} (exit ${x.exitCode})`));
+      }
       if (r === reviewRounds) { unchecked.push(...open.map((f) => `review: ${f.summary} (${f.file})`)); break; }
       previous =
         `Findings from round ${r}:\n${JSON.stringify(open, null, 2)}\n\nThe builder's answer:\n${fixed.value.summary}\n\n` +
+        (postReviewChecks.ok ? "" : `Deterministic checks failed after round ${r}'s fixes:\n${formatCheckFailures(postReviewChecks)}\n\n`) +
         "Check each finding is really fixed. Where the builder left one, its reason is a claim: judge it against the code and say whether it holds.";
     }
-
-    // 5. Simplify, by the builder.
-    if (stages.simplify) yield* maybe("simplify", { thread: buildThread, brief: brief("simplify"), returns: Summary, timeout: "1 hour" });
 
     // 6. The review's other out-of-scope findings.
     yield* handleScope("scope", scope.splice(0), true);
 
-    // 7. CodeRabbit, by the builder, before anything is pushed.
-    const coderabbit = stages.coderabbit ? yield* maybe("coderabbit", { thread: buildThread, brief: brief("coderabbit"), returns: CodeRabbitOut, timeout: "2 hours" }) : null;
+    // 7. CodeRabbit: run the CLI deterministically first; only call the builder when findings exist or the run did not finish.
+    let coderabbit = null;
+    if (stages.coderabbit) {
+      const crCli = yield* step.try("coderabbit-run", { returns: CodeRabbitCliOut }, Effect.promise(() => runCodeRabbitCli(build.value.worktreePath, setup.baseRef, setup.artifacts)));
+      if (crCli.outcome === "done" && crCli.value.completed && !crCli.value.hasFindings) {
+        coderabbit = { value: { summary: "CodeRabbit CLI completed cleanly (0 findings); no agent fix needed.", blockers: 0 } };
+      } else {
+        const rawPath = crCli.outcome === "done" ? crCli.value.rawPath : "";
+        coderabbit = yield* maybe("coderabbit", { thread: buildThread, brief: brief("coderabbit", { coderabbit_output: rawPath }), returns: CodeRabbitOut, timeout: "2 hours" });
+        const postCrChecks = yield* runChecks("checks-coderabbit");
+        if (!postCrChecks.ok) unchecked.push(...postCrChecks.results.filter((x) => x.exitCode !== 0).map((x) => `check failed after CodeRabbit: ${x.command} (exit ${x.exitCode})`));
+      }
+    }
 
     // 8. UI polish: a second model grades desktop and phone screenshots once; the builder fixes the clear
     // problems; one re-shoot. It never loops.
     let polishNote = "not run";
     if (stages.polish && plan.value.hasUi) {
       const graded = yield* maybe("polish-1", { ...newThread("polish"), brief: brief("polish", { ...planVars, branch, round: 1 }), workspace: { type: "worktree", baseRef: branch }, returns: PolishOut, timeout: "2 hours" });
+      if (graded?.value?.worktree) yield* guardReadOnly("polish-1", graded.value.worktree);
       const clear = graded ? graded.value.findings.filter((f) => f.clear) : [];
       polishNote = graded ? `${graded.value.findings.length} problems, ${clear.length} clear; report ${graded.value.reportPath}` : "failed";
       if (clear.length > 0) {
         yield* fix("fix-polish", "UI polish (fix each clear problem; leave the rest)", JSON.stringify(clear, null, 2));
         const again = yield* maybe("polish-2", { ...newThread("polish"), brief: brief("polish", { ...planVars, branch, round: 2 }), workspace: { type: "worktree", baseRef: branch }, returns: PolishOut, timeout: "1 hour" });
+        if (again?.value?.worktree) yield* guardReadOnly("polish-2", again.value.worktree);
         if (again) polishNote += `; after fixes: ${again.value.findings.length} left, report ${again.value.reportPath}`;
       }
     }
@@ -1374,11 +1588,12 @@ workflow(
     for (let t = 1; t <= cfg.limits.testRounds; t++) {
       test = yield* must(`test-${t}`, {
         ...newThread("test"),
-        brief: brief("test", { ...planVars, round: t, branch, known: knownScope() }),
+        brief: brief("test", { ...planVars, round: t, branch, known: knownScope(), qa_mode: qaMode }),
         workspace: { type: "worktree", baseRef: branch },
         returns: TestOut,
         timeout: "3 hours",
       });
+      yield* guardReadOnly(`test-${t}`, test.value.worktree);
       // A blocked tester asks the owner instead of giving up, then carries on in the same thread.
       while (test.value.question && asked < (cfg.limits.testQuestions ?? DEFAULT_TEST_QUESTIONS)) {
         asked += 1;
@@ -1392,10 +1607,15 @@ workflow(
           returns: TestOut,
           timeout: "3 hours",
         });
+        yield* guardReadOnly(`test-${t}-answered-${asked}`, test.value.worktree);
       }
       scope.push(...(test.value.outOfScope ?? []));
       if (test.value.status !== "FAILED" || test.value.failures.length === 0) break;
       yield* fix(`fix-test-${t}`, `test round ${t}`, `${test.value.failures.join("\n")}\n\nFull report: ${test.value.reportPath}`);
+      const postTestChecks = yield* runChecks(`checks-test-${t}`);
+      if (!postTestChecks.ok && t === cfg.limits.testRounds) {
+        unchecked.push(...postTestChecks.results.filter((x) => x.exitCode !== 0).map((x) => `check failed after test ${t}: ${x.command} (exit ${x.exitCode})`));
+      }
       if (t === cfg.limits.testRounds) { unchecked.push(...test.value.failures.map((f) => `test: ${f}`)); break; }
     }
     yield* handleScope("scope-test", scope.splice(0), false);
@@ -1419,12 +1639,19 @@ workflow(
       }
     }
 
+    // Bind verification and merge to this exact commit; any later code change must re-pass checks to update it.
+    let verifiedSha = branchProblem ? null : yield* step("verified-sha", { returns: Schema.String }, Effect.sync(() => git(project, ["rev-parse", `refs/heads/${branch}`])));
+
     // What happened, for the risk assessment, project memory and the run's summary.
     const openFindings = review ? review.value.findings.filter((f) => f.severity !== "minor").length : 0;
     const results = [
       `Model profile: ${cfg.models}`,
+      `Risk (effective): ${effectivePlanRisk}${hz.bumped ? ` (bumped from ${plan.value.risk ?? "medium"} by hot zones: ${hz.matched.join(", ")})` : ""}`,
+      `QA mode: ${qaMode}`,
+      readiness.length ? `Readiness warnings:\n${readiness.map((w) => `- ${w}`).join("\n")}` : "",
       `Build: ${build.value.summary}`,
       `Checks the builder ran: ${build.value.checks.join("; ") || "none"}`,
+      `Deterministic checks: ${setup.checks.length ? (checksRes.ok ? "passed" : "failed") : "none configured"}`,
       `Not verified by the builder: ${build.value.notVerified.join("; ") || "nothing listed"}`,
       `Review: ${review ? `${review.value.verdict}, ${openFindings} blocking or major findings in the last round` : "not run"}`,
       `Fixed, not re-checked (fixes from the last round of a loop): ${unchecked.join("; ") || "none"}`,
@@ -1438,15 +1665,16 @@ workflow(
       clarifications ? `Owner's answers before planning:\n${clarifications}` : "",
     ].filter(Boolean).join("\n\n");
 
-    // 11. A different model writes the pull request description and scores the risk of merging.
-    const risk = stages.pr
-      ? yield* maybe("risk", { ...newThread("risk"), brief: brief("risk", { ...planVars, branch, results }), workspace: { type: "worktree", baseRef: branch }, returns: RiskOut, timeout: "1 hour" })
-      : null;
-
-    // 12. Project memory, before the pull request so the PR step reads it too.
-    const learned = stages.memory
-      ? yield* maybe("learn", { ...newThread("memory"), brief: brief("learn", { results: `${results}\n\nRun files: ${setup.artifacts}` }), returns: LearnOut, timeout: "1 hour" })
-      : null;
+    // 11 & 12. Risk description and project memory run in parallel (both read `results`).
+    const [risk, learned] = yield* Effect.all([
+      stages.pr
+        ? maybe("risk", { ...newThread("risk"), brief: brief("risk", { ...planVars, branch, results }), workspace: { type: "worktree", baseRef: branch }, returns: RiskOut, timeout: "1 hour" })
+        : Effect.succeed(null),
+      stages.memory
+        ? maybe("learn", { ...newThread("memory"), brief: brief("learn", { results: `${results}\n\nRun files: ${setup.artifacts}` }), returns: LearnOut, timeout: "1 hour" })
+        : Effect.succeed(null),
+    ], { concurrency: 2 });
+    if (risk?.value?.worktree) yield* guardReadOnly("risk", risk.value.worktree);
 
     // 13. Pull request, merge and deploy: no question unless something failed.
     let prUrl = null;
@@ -1487,6 +1715,7 @@ workflow(
             timeout: "2 hours",
           });
           if (!first) return leave("The second model could not finish its check.");
+          yield* guardReadOnly(`review-${name}`, first.value.worktree);
           let last = first;
           const found = first.value.findings;
           const notes = [`Second model (${modelOfThread.get(first.thread?.threadId)?.model ?? "unknown"}): ${first.value.verdict}. ${first.value.summary}`];
@@ -1499,6 +1728,9 @@ workflow(
               timeout: "2 hours",
             });
             if (!fixed) return leave([...notes, "The builder could not finish the changes."].join("\n"));
+            const postSecondChecks = yield* runChecks(`checks-second-${name}`);
+            if (!postSecondChecks.ok) return leave([...notes, "Deterministic checks failed after the second-opinion fixes."].join("\n"));
+            verifiedSha = yield* step(`verified-sha-second-${name}`, { returns: Schema.String }, Effect.sync(() => git(project, ["rev-parse", `refs/heads/${branch}`])));
             notes.push(`Builder: ${fixed.value.summary}`);
             const again = yield* maybe(`review-${name}-again`, {
               thread: first.thread,
@@ -1509,6 +1741,7 @@ workflow(
               timeout: "1 hour",
             });
             if (!again) return leave([...notes, "The second model could not check the changes."].join("\n"));
+            yield* guardReadOnly(`review-${name}-again`, again.value.worktree ?? first.value.worktree);
             last = again;
             notes.push(`Second model, after the changes: ${last.value.verdict}. ${last.value.summary}`);
             if (last.value.findings.length) notes.push(`Still open, for you to follow up: ${last.value.findings.map((f) => `${f.problem} (${f.file})`).join("; ")}`);
@@ -1550,15 +1783,18 @@ workflow(
               timeout: "2 hours",
             });
             prCommentNote = answered.value.summary;
+            const postPrChecks = yield* runChecks("checks-post-pr");
             // CodeRabbit registers its check on the new commit a little after the push.
             yield* sleep("pr-settle", "2 minutes");
             at = yield* checks("pr-checks-2");
             const second = yield* comments("pr-comments-2");
             const seen = new Set(first.value.map((c) => c.id));
             const fresh = second.outcome === "failed" ? [] : second.value.filter((c) => !seen.has(c.id));
-            if (second.outcome === "failed") hold = `CodeRabbit's comments on the fixes could not be read (${second.reason})`;
+            if (!postPrChecks.ok) hold = `deterministic checks failed after fixing CodeRabbit comments`;
+            else if (second.outcome === "failed") hold = `CodeRabbit's comments on the fixes could not be read (${second.reason})`;
             else if (answered.value.blockers > 0) hold = `the builder left ${answered.value.blockers} serious CodeRabbit comments unfixed: ${answered.value.summary}`;
             else if (fresh.length) hold = `CodeRabbit left ${fresh.length} new serious comments on the fixes: ${fresh.map((c) => c.url || c.file).join(", ")}`;
+            else verifiedSha = yield* step("verified-sha-post-pr", { returns: Schema.String }, Effect.sync(() => git(project, ["rev-parse", `refs/heads/${branch}`])));
           }
         }
         let go = passed(at);
@@ -1573,6 +1809,16 @@ workflow(
             if (!go) notRun.push("merge: the pull request's checks no longer pass");
           }
         } else if (!go) notRun.push(`merge: the pull request's checks are ${Option.isSome(at) ? `${at.value.state}/${at.value.checks}` : "still pending after an hour"}`);
+        if (go && verifiedSha) {
+          const prSha = yield* step("check-merge-sha", { returns: Schema.NullOr(Schema.String) }, Effect.promise(() => getPrHeadSha(prUrl)));
+          if (prSha && prSha !== verifiedSha) {
+            go = false;
+            notRun.push(`merge: PR head SHA (${prSha}) does not match verified SHA (${verifiedSha})`);
+          } else if (!prSha && /^https:\/\/github\.com\//.test(prUrl)) {
+            go = false;
+            notRun.push(`merge: could not verify PR head SHA matches verified SHA (${verifiedSha})`);
+          }
+        }
         if (go) {
           yield* step("merge", { returns: Schema.Void }, pullRequests.act({ project, url: prUrl }, "merge"));
           merged = true;
@@ -1611,6 +1857,15 @@ workflow(
     if (design?.value.worktree) worktrees.push(design.value.worktree);
     yield* step.try("cleanup", { returns: Schema.Array(Schema.String) }, Effect.sync(() => cleanup(project, [...new Set(worktrees)])));
     const usage = yield* step.try("usage", { returns: Schema.String }, Effect.promise(() => usageReport(run.id, setup.artifacts)));
+    yield* step.try("metrics", { returns: Schema.Void }, Effect.sync(() => {
+      appendFileSync(join(setup.memory, METRICS_FILE), `${formatMetricRow({
+        runId: run.id, date: setup.date, harness: setup.harness, taskType: triageTaskType,
+        risk: effectivePlanRisk, hotZones: hz.matched, qaMode, pr: prUrl, merged, verifiedSha,
+        testStatus: test ? test.value.status : null,
+        reviewVerdict: review ? review.value.verdict : null,
+        notRunCount: notRun.length, decidedCount: decidedForYou.length, swapsCount: modelSwaps.length,
+      })}\n`);
+    }));
     // The list opens with how the run came out: a merge decided at night can still stop on a failed check.
     if (decidedForYou.length) {
       const outcome = [
@@ -1632,6 +1887,10 @@ workflow(
       openReviewFindings: openFindings,
       fixedNotRechecked: unchecked,
       risk: risk ? risk.value.risk : null,
+      effectiveRisk: effectivePlanRisk,
+      hotZones: hz.matched,
+      verifiedSha,
+      readinessWarnings: readiness,
       followUpsSaved: savedItems.length,
       decidedForYou,
       notRun,

@@ -47,22 +47,40 @@ export function quietAt(hours, at = new Date()) {
 const oneLine = (s) => String(s ?? "").replace(/^Recommended\.\s*/, "").replace(/\s+/g, " ").trim();
 const option = (o) => `${o.label}${oneLine(o.description) ? `: ${oneLine(o.description)}` : ""}`;
 
-// One answer the harness gave: { question, why, step, by, time, picked, others }. `options` are the ones the
-// question's card would have shown, as { label, description }. `note` says how it was decided, when that was not
-// simply the recommended option.
-export function decision({ question, why = "", step, by, time = null, picked, note = "", options }) {
-  const took = options.find((o) => o.label === picked);
-  return { question, why: oneLine(why), step, by, time, picked: took ? option(took) : picked, note: note ?? "", others: options.filter((o) => o !== took).map(option) };
+const RISK_RANK = { high: 0, medium: 1, low: 2 };
+
+export function riskOfStep(step = "") {
+  const s = String(step ?? "");
+  if (/merge|deploy/i.test(s)) return "high";
+  if (/approve|decide|scope|verify/i.test(s)) return "medium";
+  return "low";
 }
 
-// `outcome`: lines on how the run came out, put first.
+// One answer the harness gave: { question, why, step, by, time, picked, others, risk }. `options` are the ones the
+// question's card would have shown, as { label, description }. `note` says how it was decided, when that was not
+// simply the recommended option.
+export function decision({ question, why = "", step, by, time = null, picked, note = "", options, risk }) {
+  const took = options.find((o) => o.label === picked);
+  const level = risk in RISK_RANK ? risk : riskOfStep(step);
+  return { question, why: oneLine(why), step, by, time, risk: level, picked: took ? option(took) : picked, note: note ?? "", others: options.filter((o) => o !== took).map(option) };
+}
+
+// `outcome`: lines on how the run came out, put first. Ranked highest risk first, preserving order inside each tier.
 export function decisionsList(decisions, outcome = []) {
-  const entries = decisions.map((d, i) => [
-    `${i + 1}. **${d.question}** (${[d.step, d.by, d.time].filter(Boolean).join(", ")})`,
-    d.why && `   - Why it was asked: ${d.why}`,
-    `   - Taken: ${d.picked}`,
-    ...(d.note ? ["   - How it was decided:", ...d.note.split("\n").map(oneLine).filter(Boolean).map((l) => `     - ${l}`)] : []),
-    ...(d.others.length ? ["   - Other options:", ...d.others.map((o) => `     - ${o}`)] : ["   - Other options: none were given"]),
-  ].filter(Boolean).join("\n"));
-  return `# Decided for you: ${decisions.length}\n\n${outcome.length ? `${outcome.map((l) => `- ${oneLine(l)}`).join("\n")}\n\n` : ""}The harness took these answers itself, the recommended option unless a note says how it was decided.\n\n${entries.join("\n")}\n`;
+  const ranked = decisions
+    .map((d, idx) => ({ d, idx, rank: RISK_RANK[d.risk ?? riskOfStep(d.step)] ?? RISK_RANK.low }))
+    .sort((a, b) => a.rank - b.rank || a.idx - b.idx)
+    .map(({ d }) => d);
+  const entries = ranked.map((d, i) => {
+    const level = d.risk ?? riskOfStep(d.step);
+    const tag = level === "high" ? "[HIGH RISK] " : "";
+    return [
+      `${i + 1}. **${tag}${d.question}** (${[d.step, d.by, d.time].filter(Boolean).join(", ")})`,
+      d.why && `   - Why it was asked: ${d.why}`,
+      `   - Taken: ${d.picked}`,
+      ...(d.note ? ["   - How it was decided:", ...d.note.split("\n").map(oneLine).filter(Boolean).map((l) => `     - ${l}`)] : []),
+      ...(d.others.length ? ["   - Other options:", ...d.others.map((o) => `     - ${o}`)] : ["   - Other options: none were given"]),
+    ].filter(Boolean).join("\n");
+  });
+  return `# Decided for you: ${decisions.length}\n\n${outcome.length ? `${outcome.map((l) => `- ${oneLine(l)}`).join("\n")}\n\n` : ""}The harness took these answers itself, the recommended option unless a note says how it was decided. Ranked highest risk first.\n\n${entries.join("\n")}\n`;
 }
