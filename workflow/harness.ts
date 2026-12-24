@@ -179,6 +179,14 @@ function readFromBase(project, baseRef, relPath) {
   const full = join(project, relPath);
   return existsSync(full) ? readFileSync(full, "utf8") : null;
 }
+function hasInBase(project, baseRef, relPath) {
+  let hasBase = false;
+  try { git(project, ["rev-parse", "--verify", baseRef]); hasBase = true; } catch {}
+  if (hasBase) {
+    try { git(project, ["cat-file", "-e", `${baseRef}:${relPath}`]); return true; } catch { return false; }
+  }
+  return existsSync(join(project, relPath));
+}
 function changedFilesBetween(project, baseRef, branch) {
   const raw = git(project, ["diff", "--name-only", `${baseRef}...${branch}`]);
   return raw ? raw.split("\n").map((l) => l.trim()).filter(Boolean) : [];
@@ -342,7 +350,12 @@ function setupRun(payload, runId, routed) {
   const baseChecks = Array.isArray(baseLocal.checks) ? baseLocal.checks : undefined;
   const servicesText = readFromBase(project, baseRef, ".t3/services.yaml");
   const services = servicesText ? parseServicesYaml(servicesText) : null;
-  const checks = detectChecks(project, { baseConfig: { checks: baseChecks }, services });
+  const checks = detectChecks(project, {
+    baseConfig: { checks: baseChecks },
+    services,
+    readFile: (rel) => readFromBase(project, baseRef, rel),
+    hasPath: (rel) => hasInBase(project, baseRef, rel),
+  });
   const servicesNote = formatServicesNote(services);
   return {
     project, name, artifacts, memory, sharedMemory: SHARED_MEMORY, date: new Date().toISOString().slice(0, 10), baseRef, harness,
@@ -1864,6 +1877,14 @@ workflow(
             });
             prCommentNote = answered.value.summary;
             const postPrChecks = yield* runChecks("checks-post-pr");
+            // Update verified/target SHA right after checks independently of comment holds so an override targets this commit.
+            if (postPrChecks.ok) {
+              verifiedSha = postPrChecks.sha ?? (yield* step("verified-sha-post-pr", { returns: Schema.String }, Effect.sync(() => git(project, ["rev-parse", `refs/heads/${branch}`]))));
+              mergeTargetSha = verifiedSha;
+            } else {
+              verifiedSha = null;
+              mergeTargetSha = yield* step("target-sha-post-pr", { returns: Schema.String }, Effect.sync(() => git(project, ["rev-parse", `refs/heads/${branch}`])));
+            }
             // CodeRabbit registers its check on the new commit a little after the push.
             yield* sleep("pr-settle", "2 minutes");
             at = yield* checks("pr-checks-2");
@@ -1874,10 +1895,6 @@ workflow(
             else if (second.outcome === "failed") hold = `CodeRabbit's comments on the fixes could not be read (${second.reason})`;
             else if (answered.value.blockers > 0) hold = `the builder left ${answered.value.blockers} serious CodeRabbit comments unfixed: ${answered.value.summary}`;
             else if (fresh.length) hold = `CodeRabbit left ${fresh.length} new serious comments on the fixes: ${fresh.map((c) => c.url || c.file).join(", ")}`;
-            else {
-              verifiedSha = postPrChecks.sha ?? (yield* step("verified-sha-post-pr", { returns: Schema.String }, Effect.sync(() => git(project, ["rev-parse", `refs/heads/${branch}`]))));
-              mergeTargetSha = verifiedSha;
-            }
           }
         }
         let go = passed(at);

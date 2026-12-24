@@ -139,19 +139,25 @@ export function formatServicesNote(services) {
 const INTERACTIVE_SCRIPT = /--watch\b|\bwatch\b|vite\s*$|next\s+dev\b/i;
 
 // Deterministic check commands to run in the worktree (base config overrides, then services.yaml, then auto-detect).
-export function detectChecks(project, { baseConfig = {}, services = null } = {}) {
+// `readFile` and `hasPath` let callers resolve manifests/lockfiles from baseRef instead of the working copy.
+export function detectChecks(project, { baseConfig = {}, services = null, readFile = null, hasPath = null } = {}) {
   if (Array.isArray(baseConfig?.checks)) {
     return baseConfig.checks.filter((c) => typeof c === "string" && c.trim());
   }
   if (Array.isArray(services?.checks) && services.checks.length > 0) {
     return services.checks.filter((c) => typeof c === "string" && c.trim());
   }
-  const pkgPath = join(project, "package.json");
-  if (existsSync(pkgPath)) {
+  const exists = hasPath ?? ((rel) => existsSync(join(project, rel)));
+  const read = readFile ?? ((rel) => {
+    const full = join(project, rel);
+    return existsSync(full) ? readFileSync(full, "utf8") : null;
+  });
+  const pkgText = read("package.json");
+  if (typeof pkgText === "string" && pkgText.trim()) {
     try {
-      const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
+      const pkg = JSON.parse(pkgText);
       const scripts = pkg.scripts ?? {};
-      const runner = existsSync(join(project, "pnpm-lock.yaml")) ? "pnpm run" : "npm run";
+      const runner = exists("pnpm-lock.yaml") ? "pnpm run" : "npm run";
       const found = [];
       for (const name of ["typecheck", "lint", "test"]) {
         const body = scripts[name];
@@ -162,10 +168,10 @@ export function detectChecks(project, { baseConfig = {}, services = null } = {})
       if (found.length > 0) return found;
     } catch {}
   }
-  const pyproject = join(project, "pyproject.toml");
-  if (existsSync(pyproject) && existsSync(join(project, "tests"))) {
+  if (exists("tests")) {
     try {
-      if (/pytest/i.test(readFileSync(pyproject, "utf8"))) return ["uv run pytest"];
+      const pyprojectText = read("pyproject.toml");
+      if (typeof pyprojectText === "string" && /pytest/i.test(pyprojectText)) return ["uv run pytest"];
     } catch {}
   }
   return [];

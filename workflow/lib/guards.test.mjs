@@ -92,6 +92,17 @@ test("detectChecks respects opt-out, base config, services.yaml, pnpm, npm and u
       mkdirSync(join(pyDir, "tests"));
       assert.deepEqual(detectChecks(pyDir), ["uv run pytest"]);
     } finally { rmSync(pyDir, { recursive: true }); }
+
+    // Base-revision readers override working-copy files (e.g. a checkout omitting test script).
+    const baseOnlyDir = mkdtempSync(join(tmpdir(), "guards-base-"));
+    try {
+      writeFileSync(join(baseOnlyDir, "package.json"), JSON.stringify({ scripts: {} }));
+      const baseFiles = { "package.json": JSON.stringify({ scripts: { test: "node --test" } }), "pnpm-lock.yaml": "" };
+      assert.deepEqual(detectChecks(baseOnlyDir, {
+        readFile: (rel) => baseFiles[rel] ?? null,
+        hasPath: (rel) => rel in baseFiles,
+      }), ["pnpm run test"]);
+    } finally { rmSync(baseOnlyDir, { recursive: true }); }
   } finally { rmSync(dir, { recursive: true }); }
 });
 
