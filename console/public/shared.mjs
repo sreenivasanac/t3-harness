@@ -210,7 +210,7 @@ export const WORKFLOW_STEPS = [
   { id: "decide", label: "Owner decisions", kind: "ask", stage: "decisions", role: null, prompt: null, match: "askOne(`decide-v" },
   { id: "plancheck", label: "Plan check", kind: "agent", stage: "planCheck", role: "planReview", prompt: "plancheck", match: "yield* checkPlan(" },
   { id: "design", label: "Mockups (UI tasks)", kind: "agent", stage: "design", role: "design", prompt: "design", match: "must(`design-v" },
-  { id: "approve", label: "Plan approval", kind: "ask", stage: "planApproval", role: null, prompt: null, match: "ask(`approve-v" },
+  { id: "approve", label: "Plan approval", kind: "ask", stage: "planApproval", role: null, prompt: null, match: "askOwner(`approve-v" },
   { id: "build", label: "Build", kind: "agent", stage: "build", role: "build", prompt: "build", match: 'must("build"' },
   { id: "review", label: "Cross-vendor review, fixed by the builder", kind: "agent", stage: null, role: "review", prompt: "review", match: "reviewer(`review-" },
   { id: "simplify", label: "Simplify", kind: "agent", stage: "simplify", role: "build", prompt: "simplify", match: 'maybe("simplify"' },

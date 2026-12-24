@@ -1,4 +1,4 @@
-// Multi-model coding harness (v13), modelled on the Vorflux flow:
+// Multi-model coding harness (v14), modelled on the Vorflux flow:
 //   triage (picks the preset) -> preflight -> explore -> clarifying questions -> plan -> decisions -> plan check -> mockups or options -> approval
 //   -> build (worktree) -> cross-vendor review/fix loop -> simplify -> out-of-scope fixes -> CodeRabbit -> UI polish
 //   -> test/fix loop -> CodeRabbit Verify -> PR description with a risk score -> project memory -> PR -> merge -> deploy
@@ -20,7 +20,11 @@
 //                   "autopilot": true (take the recommended option for every question), "deploy": false,
 //                   "notifyThread": "<thread id>" (messages that thread when the run asks something, waits for quota or ends)
 // Away mode for runs already going: `t3 workflow store set harness/away true` (back: `store set harness/away false`).
-// Every later question then takes its recommended option, and the run's summary lists them under decidedForYou.
+// Every later question then takes its recommended option.
+// Night hours (10 PM to 8 AM in California; ~/.t3/harness/quiet-hours.json changes them) do the same by the clock. A
+// question still open when the night starts takes its recommended option then. Only a first deploy waits for the owner.
+// Every answer taken this way is listed with the options not taken: decidedForYou in the run's result,
+// decided-for-you.md in the run folder, and the message to notifyThread when the run ends.
 import { readFileSync, writeFileSync, existsSync, mkdirSync, appendFileSync, readdirSync, copyFileSync, openSync } from "node:fs";
 import { execFileSync, execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
@@ -30,6 +34,7 @@ import { pickModel, earliestReset, readFallbacks, threadModel, hitDetails, known
 import { threadLimit, configureThread, notifyThread, workflowShow } from "./lib/t3-cli.mjs";
 import { addFindings, seriousComments, seriousInReviews } from "./lib/findings.mjs";
 import { runReport } from "./lib/run-report.mjs";
+import { readQuietHours, quietAt, decision, decisionsList } from "./lib/owner-away.mjs";
 
 const { workflow, step, agent, ask, sleep, stop, title, tags, subject, store, pullRequests, within } = T3;
 
@@ -78,6 +83,8 @@ const MAX_ATTEMPTS = 10;
 const MAX_WAITS = 12;
 // Paused runs that have a thread to notify, read by the limit watchdog: notify/<runId> = thread id.
 const NOTIFY_PREFIX = "harness/notify/";
+// Messages the limit watchdog delivers, trying again until the thread takes them.
+const OUTBOX_PREFIX = "watchdog/outbox/";
 // Checker roles never run on the model that finished the build (or plan) they check, and use the other models
 // that helped only when nothing else has quota.
 const CHECKS_BUILD = ["review", "review2", "polish", "test", "risk"];
@@ -88,6 +95,9 @@ const RUN_CONFIG_FILE = "config.json";
 const T3_STATE_DB = join(T3_HOME, "userdata", "statev2.sqlite");
 // What a run took, step by step, in its run folder.
 const REPORT_FILE = "time-and-tokens.md";
+// Every question the harness answered for the owner, in its run folder, and the most of it one message carries.
+const DECIDED_FILE = "decided-for-you.md";
+const DECIDED_MESSAGE_MAX = 12000;
 // Added to the choices for a setup problem (a missing key, a service that is down): carry on, nothing to build.
 const SETUP_SKIP = "Carry on without it";
 const SETUP_DONE = "I fixed it";
@@ -128,10 +138,24 @@ const git = (cwd, args) => execFileSync("git", ["-C", cwd, ...args], { encoding:
 const sh = (cmd, cwd) => execFileSync("/bin/zsh", ["-lc", cmd], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 60000 }).trim();
 const ok = (cmd, cwd) => { try { sh(cmd, cwd); return true; } catch { return false; } };
 
+const projectOf = (payload) => resolve(payload.project.replace(/^~(?=\/|$)/, homedir()));
+const runFolder = (project, runId) => join(project, ".t3", "harness", "runs", runId);
+
+// The answers taken for the owner, for the message that says the run ended; "" when there were none.
+function decidedMessage(payload, runId) {
+  try {
+    const file = join(runFolder(projectOf(payload), runId), DECIDED_FILE);
+    if (!existsSync(file)) return "";
+    const text = readFileSync(file, "utf8");
+    return `\n\nShow the owner this list in full, with the options not taken (${file}):\n\n` +
+      (text.length > DECIDED_MESSAGE_MAX ? `${text.slice(0, DECIDED_MESSAGE_MAX)}\n(cut here: read the rest in the file)` : text);
+  } catch { return ""; }
+}
+
 // Reads config, profile and prompts once per run; the result is journaled, so replays use the same values.
 // `routed` is the preset triage (or the owner on the triage card) picked; it wins over the run and project files.
 function setupRun(payload, runId, routed) {
-  const project = resolve(payload.project.replace(/^~(?=\/|$)/, homedir()));
+  const project = projectOf(payload);
   if (!existsSync(project)) throw new Error(`project folder not found: ${project}`);
   const local = readJson(join(project, ".t3", "harness.json"));
   const harness = routed ?? payload.harness ?? local.harness ?? "full";
@@ -152,7 +176,7 @@ function setupRun(payload, runId, routed) {
   // `symbolic-ref` names the branch even before the first commit, so preflight (not setup) reports a repo with none.
   let baseRef = payload.baseRef;
   if (!baseRef) { try { baseRef = git(project, ["symbolic-ref", "--short", "HEAD"]); } catch { baseRef = "HEAD"; } }
-  const artifacts = join(project, ".t3", "harness", "runs", runId);
+  const artifacts = runFolder(project, runId);
   mkdirSync(artifacts, { recursive: true });
   // Model names and modes only: no prompts, no secrets.
   const record = { harness, models, exploreThread: payload.thread ?? null, roles: config.roles, runtimeModes: config.runtimeModes };
@@ -482,12 +506,15 @@ const ModelSpec = Schema.Struct({
 });
 const Pick = Schema.NullOr(Schema.Struct({ model: ModelSpec, from: Schema.NullOr(ModelSpec), why: Schema.String }));
 const Hit = Schema.Struct({ limit: Schema.Boolean, error: Schema.String, resetAt: Schema.NullOr(Schema.String), at: Schema.String });
+// Whether a question is answered without the owner and by what (null: ask them), and how many minutes it may stay open.
+const OwnerMode = Schema.Struct({ by: Schema.NullOr(Schema.String), openMinutes: Schema.NullOr(Schema.Number), time: Schema.String, at: Schema.String });
+const Outbox = Schema.Struct({ thread: Schema.String, text: Schema.String });
 const LimitMark = Schema.Struct({ resetAt: Schema.String, seenAt: Schema.String });
 
 workflow(
   "harness",
   {
-    version: 13,
+    version: 14,
     payload: Schema.Struct({
       project: Schema.String,
       task: Schema.String,
@@ -512,8 +539,13 @@ workflow(
       payload.notifyThread
         ? Effect.gen(function* () {
             yield* Effect.ignore(store.entry(`${NOTIFY_PREFIX}${end.id}`, Schema.String).delete);
-            // Not awaited inside the server's own call path; a failure is ignored.
-            notifyThread(payload.notifyThread, `Harness run ${end.id} ended: ${end.outcome}${end.reason ? ` (${end.reason})` : ""}. Details: t3 workflow show ${end.id}`).catch(() => {});
+            const text = `Harness run ${end.id} ended: ${end.outcome}${end.reason ? ` (${end.reason})` : ""}. Details: t3 workflow show ${end.id}`;
+            const taken = decidedMessage(payload, end.id);
+            // With answers to report, the watchdog sends it (within 5 minutes) and keeps trying: a thread still holding
+            // a question the night answered takes no message now. Without, it is sent here, not awaited inside the
+            // server's own call path; a failure is ignored.
+            if (taken) yield* store.entry(`${OUTBOX_PREFIX}${end.id}/ended`, Outbox).set({ thread: payload.notifyThread, text: text + taken });
+            else notifyThread(payload.notifyThread, text).catch(() => {});
           })
         : Effect.void,
     asks: {
@@ -542,7 +574,7 @@ workflow(
     let stages = { ...cfg.stages };
     // Autopilot: for runs while the owner is away. Set on the run, or as "autopilot": true in the harness file.
     let autopilot = payload.autopilot ?? cfg.autopilot ?? false;
-    const decidedForYou = []; // questions the harness answered with the recommended option
+    const decidedForYou = []; // questions the harness answered for the owner (owner-away.mjs `decision`)
     const notRun = []; // steps that failed or timed out and were skipped instead of pausing the run
     const worktrees = []; // read-only worktrees to remove at the end
 
@@ -782,60 +814,90 @@ workflow(
         return r;
       });
 
-    // Away mode can be switched on while a run is going, so it is read (journaled) before each question.
-    const away = (name) => step(`away-${name}`, { returns: Schema.Boolean }, Effect.map(AWAY.get, (v) => Option.isSome(v) && v.value === true));
+    // Who answers the question about to be asked. Read (journaled) before each one, because away mode and the night
+    // can start while a run is going.
+    const ownerMode = (name) => step(`away-${name}`, { returns: OwnerMode }, Effect.map(AWAY.get, (v) => {
+      const now = new Date();
+      const night = quietAt(readQuietHours(HARNESS_HOME), now);
+      const by = autopilot ? "autopilot" : Option.isSome(v) && v.value === true ? "away mode" : night.quiet ? "night hours" : null;
+      return { by, openMinutes: night.openMinutes, time: night.time, at: now.toISOString() };
+    }));
+    // Lists an answer the harness took, and rewrites the run folder's list, so a run that stops early has one too.
+    const decided = (d) =>
+      Effect.gen(function* () {
+        decidedForYou.push(decision(d));
+        yield* step.try(`decided-${decidedForYou.length}`, { returns: Schema.Void }, Effect.sync(() => writeFileSync(join(setup.artifacts, DECIDED_FILE), decisionsList(decidedForYou))));
+      });
     // Messages the notify thread that a question is open.
     const tellAsk = (name, text) => tell(`ask-${name}`, `Harness run ${run.id} is waiting for the owner: ${text}\nIt is the owner's to answer (T3 Needs you, or the Harness Console); don't answer it yourself unless the owner told you to.`);
     // The questions of one round in a single message, with their options, so the owner can be asked all at once.
     // Returns true when it was sent; the cards then open one after another without a message each.
     const tellRound = (name, questions) =>
       Effect.gen(function* () {
-        if (questions.length < 2 || autopilot || (yield* away(`round-${name}`))) return false;
+        if (questions.length < 2 || (yield* ownerMode(`round-${name}`)).by) return false;
         const listed = questions.map((q, i) => `${i + 1}. ${q.question}\n${q.options.map((o) => `   - ${o.label}${o.recommended ? " (recommended)" : ""}: ${String(o.description).slice(0, 200)}`).join("\n")}`);
         yield* tellAsk(name, `${questions.length} questions, listed here once. Their cards open one after another, in this order.\n${listed.join("\n")}`);
         return true;
+      });
+    // Every question goes through here. Returns { by, time } when the harness must answer it, or { answer }, an Option
+    // that is None when someone closed the card unanswered. An open card gives up when the night starts, and the loop
+    // then sees the night. A Mac that slept through the night gives up in the morning instead, and asks again.
+    // `about` is added to the message for the notify thread. `needsOwner`: the night leaves the card open; autopilot and away mode still pass it over.
+    const askOwner = (name, card, { told = false, needsOwner = false, about = "" } = {}) =>
+      Effect.gen(function* () {
+        for (let i = 1; ; i++) {
+          const key = i === 1 ? name : `${name}~${i}`;
+          const mode = yield* ownerMode(key);
+          if (mode.by && !(needsOwner && mode.by === "night hours")) return { by: mode.by, time: mode.time };
+          const minutes = needsOwner ? null : mode.openMinutes;
+          if (!told || i > 1) yield* tellAsk(key, `"${card.title}"${about}.${minutes ? " Unanswered when the night hours start, it takes its recommended option." : ""}`);
+          const answer = yield* ask(key, { ...card, links: CONSOLE_LINK, ...(minutes ? { timeout: `${minutes} minutes` } : {}) });
+          if (Option.isSome(answer) || !minutes) return { answer };
+          const after = yield* ownerMode(`${key}-closed`);
+          if (after.by) return { by: after.by, time: after.time };
+          if (Date.parse(after.at) - Date.parse(mode.at) < minutes * 60_000) return { answer };
+        }
       });
     // One question card. Multi-select questions get a "Several" choice whose text names the options that apply
     // (the Harness Console sends real multi-select answers in that same shape). Returns "question\n  Owner: answer".
     const askOne = (name, kind, q, told = false) =>
       Effect.gen(function* () {
-        if (autopilot || (yield* away(name))) {
-          const pick = q.options.find((o) => o.recommended) ?? q.options[0];
-          const said = pick ? pick.label : "no options were given: use your best judgement and say what you assumed";
-          decidedForYou.push(`${q.question} -> ${said}`);
-          return `- ${q.question}\n  Owner: ${said} (decided by the harness: the owner was away)`;
-        }
-        if (!told) yield* tellAsk(name, `"${q.question.slice(0, 200)}".`);
         const choices = q.options.map((o) => ({ value: o.label, description: `${o.recommended ? "Recommended. " : ""}${o.description}` }));
         if (q.multiSelect) choices.push({ value: "Several", description: "More than one applies: name them", requireReason: true });
         choices.push({ value: "Other", description: "Give your own answer", requireReason: true });
-        const answer = yield* ask(name, {
+        const { by, time, answer } = yield* askOwner(name, {
           kind,
           title: q.question.slice(0, 200),
           data: { why: q.why, area: q.area ?? null, multiSelect: !!q.multiSelect, options: q.options, ...(q.extra ?? {}) },
-          links: CONSOLE_LINK,
           choices,
-        });
+        }, { told });
+        if (by) {
+          const pick = q.options.find((o) => o.recommended) ?? q.options[0];
+          const picked = pick ? pick.label : "no options were given: use your best judgement and say what you assumed";
+          yield* decided({ question: q.question, why: q.why, step: name, by, time, picked, options: q.options });
+          return `- ${q.question}\n  Owner: ${picked} (decided by the harness: the owner was away)`;
+        }
         const said = Option.isNone(answer)
           ? "no answer: use the recommended option"
           : `${answer.value.choice}${answer.value.reason ? ` (${answer.value.reason})` : ""}`;
         return `- ${q.question}\n  Owner: ${said}`;
       });
     // A choice question: { choice, text } with the owner's pick (and any note), the recommended option when the
-    // owner is away, or null on no answer. `autoPick: false` returns null instead of deciding while away.
-    const choose = (name, kind, titleText, data, options, autoPick = true, told = false) =>
+    // owner is away, or null on no answer. `needsOwner` waits through the night, and returns null in away mode or on
+    // autopilot instead of deciding.
+    const choose = (name, kind, titleText, data, options, { told = false, needsOwner = false } = {}) =>
       Effect.gen(function* () {
-        const rec = options.find((o) => o.recommended) ?? options[0];
-        if (autopilot || (yield* away(name))) {
-          if (!autoPick) return null;
-          decidedForYou.push(`${titleText} -> ${rec.value}`);
+        const { by, time, answer } = yield* askOwner(name, {
+          kind, title: titleText.slice(0, 200), data,
+          choices: options.map(({ value, description, requireReason }) => ({ value, description, ...(requireReason ? { requireReason } : {}) })),
+        }, { told, needsOwner });
+        if (by) {
+          if (needsOwner) return null;
+          const rec = options.find((o) => o.recommended) ?? options[0];
+          const why = Array.isArray(data.why) ? data.why.join("; ") : data.why;
+          yield* decided({ question: titleText, why, step: name, by, time, picked: rec.value, options: options.map((o) => ({ label: o.value, description: o.description })) });
           return { choice: rec.value, text: "" };
         }
-        if (!told) yield* tellAsk(name, `"${titleText.slice(0, 200)}".`);
-        const answer = yield* ask(name, {
-          kind, title: titleText.slice(0, 200), data, links: CONSOLE_LINK,
-          choices: options.map(({ value, description, requireReason }) => ({ value, description, ...(requireReason ? { requireReason } : {}) })),
-        });
         return Option.isNone(answer) ? null : { choice: answer.value.choice, text: answer.value.reason ?? "" };
       });
     // 0. Triage: a cheap model sorts the task into a type and picks the preset (and stages to drop) it needs.
@@ -974,7 +1036,7 @@ workflow(
           if (stages.decisions) answers.push(yield* askOne(`decide-v${version}-${tag}-r${round}-${i + 1}`, "decision", { ...d, multiSelect: false }, told));
           else {
             const pick = d.options.find((o) => o.recommended) ?? d.options[0];
-            decidedForYou.push(`${d.question} -> ${pick?.label ?? "no options"}`);
+            yield* decided({ question: d.question, why: d.why, step: `plan v${version}`, by: "decision cards are off", picked: pick?.label ?? "the planner's own judgement (no options were given)", options: d.options });
             answers.push(`- ${d.question}\n  Owner: ${pick?.label ?? "use your judgement"} (recommended option, taken without asking)`);
           }
         }
@@ -1052,33 +1114,39 @@ workflow(
       variantPicks = picks;
 
       if (!stages.planApproval) break;
-      if (autopilot || (yield* away(`approve-v${version}`))) {
-        decidedForYou.push(`Plan v${version}${design ? " and mockups" : ""} -> approved`);
-        break;
-      }
       // With mockups or options, or when the plan is the deliverable (build off), it opens in Plannotator for inline comments.
       const reviewOut = join(setup.artifacts, `plannotator-v${version}.json`);
       const reviewFiles = design ? [plan.value.planPath, design.value.indexPath] : [plan.value.planPath];
-      const inPlannotator = design || stages.build === false
+      const inPlannotator = (design || stages.build === false)
+        && !(yield* ownerMode(`plannotator-v${version}`)).by // nobody there to read it
         ? yield* step(`plannotator-v${version}`, { returns: Schema.Boolean }, Effect.sync(() => openPlannotator(reviewFiles, reviewOut, `Plan v${version}${design ? " and mockups" : ""}`)))
         : false;
-      yield* tellAsk(`approve-v${version}`, `"Approve plan v${version}${design ? " and mockups" : ""}?" (${plan.value.planPath}).`);
-      const verdict = yield* ask(`approve-v${version}`, {
+      const approveTitle = `Approve plan v${version}${design ? " and mockups" : ""}?`;
+      const approveChoices = [
+        { value: "Approve", description: "Build it" },
+        { value: "Approve with notes", description: "Build it, and the builder follows your notes (no new plan version)", requireReason: true },
+        { value: "Revise", description: inPlannotator ? "Write your notes (comments already sent from Plannotator are added); the planner writes the next version" : "Write your notes; the planner writes the next version", requireReason: true },
+        { value: "Stop", description: "End this run" },
+      ];
+      const { by, time, answer: verdict } = yield* askOwner(`approve-v${version}`, {
         kind: "approval",
-        title: `Approve plan v${version}${design ? " and mockups" : ""}?`,
+        title: approveTitle,
         data: { summary: plan.value.summary, risk: plan.value.risk ?? "medium", plan: plan.value.planPath, mockups: design ? design.value.indexPath : null, plannotator: inPlannotator },
-        links: CONSOLE_LINK,
-        choices: [
-          { value: "Approve", description: "Build it" },
-          { value: "Approve with notes", description: "Build it, and the builder follows your notes (no new plan version)", requireReason: true },
-          { value: "Revise", description: inPlannotator ? "Write your notes (comments already sent from Plannotator are added); the planner writes the next version" : "Write your notes; the planner writes the next version", requireReason: true },
-          { value: "Stop", description: "End this run" },
-        ],
-      });
-      if (Option.isNone(verdict) || verdict.value.choice === "Stop") return yield* stop("plan not approved");
+        choices: approveChoices,
+      }, { about: ` (${plan.value.planPath})` });
+      if (!by && (Option.isNone(verdict) || verdict.value.choice === "Stop")) return yield* stop("plan not approved");
       // Comments sent from Plannotator count as notes for whichever choice was made.
       const inline = inPlannotator ? yield* step(`plannotator-read-v${version}`, { returns: Schema.NullOr(Schema.Struct({ decision: Schema.String, feedback: Schema.String })) }, Effect.sync(() => readPlannotator(reviewOut))) : null;
-      const said = [verdict.value.reason ?? "", inline?.decision === "annotated" ? inline.feedback : ""].filter(Boolean).join("\n\n");
+      const said = [by ? "" : verdict.value.reason ?? "", inline?.decision === "annotated" ? inline.feedback : ""].filter(Boolean).join("\n\n");
+      if (by) {
+        // Comments sent before the night started still reach the builder.
+        yield* decided({
+          question: `${approveTitle} (${plan.value.planPath})`, why: plan.value.summary, step: `approve-v${version}`, by, time,
+          picked: said ? "Approve with notes" : "Approve", options: approveChoices.map((c) => ({ label: c.value, description: c.description })),
+        });
+        buildNotes = said;
+        break;
+      }
       if (verdict.value.choice === "Approve" || verdict.value.choice === "Approve with notes") {
         buildNotes = said;
         break;
@@ -1202,7 +1270,7 @@ workflow(
           let choice;
           if (isClear(item)) choice = "Fix now";
           else {
-            const said = yield* choose(`${prefix}-${i + 1}`, "scope", titleOf(item), { why: item.why, file: item.file ?? null }, choicesFor(item), true, told);
+            const said = yield* choose(`${prefix}-${i + 1}`, "scope", titleOf(item), { why: item.why, file: item.file ?? null }, choicesFor(item), { told });
             choice = said ? `${said.choice}${said.text ? `: ${said.text}` : ""}` : "Save for a new run";
             if (said && ["Fix now", "Ignore", "Save for a new run", SETUP_SKIP].includes(said.choice)) choice = said.choice;
           }
@@ -1348,7 +1416,7 @@ workflow(
       `Test: ${test ? `${test.value.status}; report ${test.value.reportPath}; failures: ${test.value.failures.join("; ") || "none"}; not tested: ${test.value.notTested.join("; ") || "nothing listed"}` : "not run"}`,
       `CodeRabbit Verify: ${verify ? `${verify.value.status}: ${verify.value.summary}${verify.value.bugs.length ? `\n${verify.value.bugs.join("\n")}` : ""}` : "not run"}`,
       `Out-of-scope findings and what happened to each:\n${scopeLog.join("\n") || "None."}`,
-      `Decided by the harness while the owner was away, or by recommendation: ${decidedForYou.join("; ") || "nothing"}`,
+      `Decided by the harness while the owner was away, or by recommendation: ${decidedForYou.map((d) => `${d.question} -> ${d.picked}`).join("; ") || "nothing"}`,
       `Steps not run: ${notRun.join("; ") || "none"}`,
       clarifications ? `Owner's answers before planning:\n${clarifications}` : "",
     ].filter(Boolean).join("\n\n");
@@ -1460,7 +1528,7 @@ workflow(
             { value: `Behind a login at ${setup.name}.${SUBDOMAIN_ROOT}`, description: "Only people with the login get in" },
             { value: "Other address", description: "Name the subdomain and public or login", requireReason: true },
             { value: "Don't deploy this project", description: "Stop after merge, now and in later runs" },
-          ], false);
+          ], { needsOwner: true });
           if (said === null) notRun.push("deploy: a first deploy needs the owner's answer (it adds a DNS record), and the owner was away or did not answer");
           else if (said.choice.startsWith("Don't deploy")) yield* step("deploy-off", { returns: SaveOut }, Effect.sync(() => saveSetting(setup.memory, "deploy", false)));
           else {
