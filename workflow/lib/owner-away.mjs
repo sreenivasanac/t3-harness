@@ -1,0 +1,65 @@
+// When the harness answers its own questions with the recommended option because the owner is asleep, and the list
+// of those answers the owner reads afterwards. Used by the harness (harness.ts).
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+
+// The owner's night. Override in <harness home>/quiet-hours.json with any of these fields; "off": true turns it off.
+// The file is read at every question, so a change reaches runs already going.
+export const DEFAULT_QUIET_HOURS = { timeZone: "America/Los_Angeles", from: "22:00", to: "08:00", off: false };
+// A question asked just before the night still stays open this long.
+export const MIN_OPEN_MINUTES = 30;
+const DAY = 24 * 60;
+
+const minuteOf = (hhmm) => {
+  const m = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(String(hhmm));
+  if (!m) throw new Error(`not a time of day: ${hhmm}`);
+  return Number(m[1]) * 60 + Number(m[2]);
+};
+const clock = (at, timeZone) => new Intl.DateTimeFormat("en-GB", { timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(at);
+
+// A file that can't be read or holds a bad time or zone gives the defaults: a typo must not stop a run at night.
+export function readQuietHours(harnessHome) {
+  try {
+    const file = join(harnessHome, "quiet-hours.json");
+    const hours = { ...DEFAULT_QUIET_HOURS, ...(existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {}) };
+    // Checked first and in quotes too: a file meant to turn the night off must never leave it on.
+    if (String(hours.off) === "true") return { ...DEFAULT_QUIET_HOURS, off: true };
+    hours.off = false;
+    minuteOf(hours.from); minuteOf(hours.to); clock(new Date(), hours.timeZone);
+    return hours;
+  } catch {
+    return DEFAULT_QUIET_HOURS;
+  }
+}
+
+// { quiet, openMinutes, time }: whether it is night now, how long a question asked now may stay open before the
+// night answers it (null when quiet hours are off), and the owner's local time.
+export function quietAt(hours, at = new Date()) {
+  const time = clock(at, hours.timeZone);
+  const from = minuteOf(hours.from);
+  const to = minuteOf(hours.to);
+  if (hours.off || from === to) return { quiet: false, openMinutes: null, time };
+  const now = minuteOf(time);
+  const quiet = from < to ? now >= from && now < to : now >= from || now < to;
+  return { quiet, openMinutes: Math.max(MIN_OPEN_MINUTES, (from - now + DAY) % DAY), time };
+}
+
+const oneLine = (s) => String(s ?? "").replace(/^Recommended\.\s*/, "").replace(/\s+/g, " ").trim();
+const option = (o) => `${o.label}${oneLine(o.description) ? `: ${oneLine(o.description)}` : ""}`;
+
+// One answer the harness gave: { question, why, step, by, time, picked, others }. `options` are the ones the
+// question's card would have shown, as { label, description }.
+export function decision({ question, why = "", step, by, time = null, picked, options }) {
+  const took = options.find((o) => o.label === picked);
+  return { question, why: oneLine(why), step, by, time, picked: took ? option(took) : picked, others: options.filter((o) => o !== took).map(option) };
+}
+
+export function decisionsList(decisions) {
+  const entries = decisions.map((d, i) => [
+    `${i + 1}. **${d.question}** (${[d.step, d.by, d.time].filter(Boolean).join(", ")})`,
+    d.why && `   - Why it was asked: ${d.why}`,
+    `   - Taken: ${d.picked}`,
+    ...(d.others.length ? ["   - Other options:", ...d.others.map((o) => `     - ${o}`)] : ["   - Other options: none were given"]),
+  ].filter(Boolean).join("\n"));
+  return `# Decided for you: ${decisions.length}\n\nThe harness took these answers itself, the recommended option where there was one.\n\n${entries.join("\n")}\n`;
+}

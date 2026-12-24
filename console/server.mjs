@@ -250,7 +250,7 @@ function runFiles(artifacts) {
   if (!artifacts || !existsSync(artifacts)) return [];
   const out = [];
   for (const f of readdirSync(artifacts).sort()) {
-    if (/^(plan-v\d+|notes-.+|pr-description)\.md$/.test(f) || /^plancheck-v\d+\.json$/.test(f)) out.push({ label: f, path: join(artifacts, f) });
+    if (/^(plan-v\d+|notes-.+|pr-description|decided-for-you)\.md$/.test(f) || /^plancheck-v\d+\.json$/.test(f)) out.push({ label: f, path: join(artifacts, f) });
     else if (f === "design" && existsSync(join(artifacts, f, "index.html"))) out.push({ label: "mockups", path: join(artifacts, f, "index.html") });
     else if (/^test-\d+$/.test(f) && existsSync(join(artifacts, f, "report.md"))) out.push({ label: `${f} report`, path: join(artifacts, f, "report.md") });
   }

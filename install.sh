@@ -82,7 +82,7 @@ fi
 # installed workflows import each helper with ?h=<hash of the helpers>: a changed helper is a new path and loads
 # on the next reload, with no T3 Code restart. Workflows already loaded keep the helpers they started with.
 mkdir -p "$T3_HOME/workflows/lib"
-HELPERS="model-limits t3-cli findings run-report"
+HELPERS="model-limits t3-cli findings run-report owner-away"
 for h in $HELPERS; do cp "$REPO/workflow/lib/$h.mjs" "$T3_HOME/workflows/lib/"; done
 echo "helpers    $T3_HOME/workflows/lib/ ($HELPERS)"
 # The watchdog has no unfinished-run problem: each tick is a short run, so the file is simply replaced.
@@ -90,7 +90,7 @@ cp "$REPO/workflow/limit-watchdog.ts" "$T3_HOME/workflows/limit-watchdog.ts"
 echo "workflow   $T3_HOME/workflows/limit-watchdog.ts (every 5 minutes)"
 helpers_hash=$(for h in $HELPERS; do cat "$REPO/workflow/lib/$h.mjs"; done | shasum | cut -c1-10)
 for f in "$target" "$T3_HOME/workflows/limit-watchdog.ts" "$T3_HOME/workflows/lib/t3-cli.mjs"; do
-  sed -i '' -E "s#(\"\./(lib/)?(model-limits|t3-cli|findings|run-report)\.mjs)(\?h=[0-9a-f]+)?\"#\1?h=$helpers_hash\"#g" "$f"
+  sed -i '' -E "s#(\"\./(lib/)?(model-limits|t3-cli|findings|run-report|owner-away)\.mjs)(\?h=[0-9a-f]+)?\"#\1?h=$helpers_hash\"#g" "$f"
 done
 
 if [ -e "$SKILLS/t3-harness" ] && [ ! -L "$SKILLS/t3-harness" ]; then
