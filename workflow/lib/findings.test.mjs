@@ -1,7 +1,7 @@
 // node --test workflow/lib/findings.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { addFindings, seriousComments } from "./findings.mjs";
+import { addFindings, seriousComments, seriousInReviews } from "./findings.mjs";
 
 const A = { summary: "alpha beta gamma delta", why: "a" };
 const B = { summary: "gamma delta epsilon zeta", why: "b" };
@@ -9,17 +9,19 @@ const C = { summary: "epsilon zeta theta iota", why: "c" };
 
 test("a report that matches a later wording of a problem joins it, even when it is unlike the first one", () => {
   const groups = [];
-  const items = addFindings(groups, [A, B, C]);
+  const { fresh: items } = addFindings(groups, [A, B, C]);
   assert.equal(items.length, 1);
   assert.equal(items[0].why, "a\nAlso reported as: gamma delta epsilon zeta\nAlso reported as: epsilon zeta theta iota");
   assert.equal(A.why, "a", "the caller's reports are left alone");
 });
 
-test("a problem handled in an earlier call is not returned again; a new one and another file are", () => {
+test("a problem handled in an earlier call is listed as a repeat; a new one and another file are fresh", () => {
   const groups = [];
   addFindings(groups, [A]);
-  assert.deepEqual(addFindings(groups, [B, { summary: "nothing in common here", why: "" }]).map((i) => i.summary), ["nothing in common here"]);
-  assert.equal(addFindings(groups, [{ ...A, file: "x.py:3" }]).length, 1);
+  const { fresh, repeats } = addFindings(groups, [B, A, { summary: "nothing in common here", why: "" }]);
+  assert.deepEqual(fresh.map((i) => i.summary), ["nothing in common here"]);
+  assert.deepEqual(repeats.map((r) => [r.report.summary, r.of.summary]), [[B.summary, A.summary]], "the same words again are not listed");
+  assert.equal(addFindings(groups, [{ ...A, file: "x.py:3" }]).fresh.length, 1);
 });
 
 const bot = { login: "coderabbitai[bot]" };
@@ -32,5 +34,14 @@ test("only CodeRabbit's own critical and major comments count", () => {
     { id: 4, user: bot, in_reply_to_id: 1, path: "a.py", line: 3, body: icon("major", "Major") },
     { id: 5, user: bot, path: "b.py", line: null, original_line: 9, body: "_⚠️ Potential issue_ | _🔴 Critical_\n\nText" },
   ];
-  assert.deepEqual(seriousComments(rows).map((c) => [c.id, c.severity, c.line]), [[1, "major", 3], [5, "critical", 9]]);
+  assert.deepEqual(seriousComments(rows).map((c) => [c.id, c.severity, c.line]), [["1", "major", 3], ["5", "critical", 9]]);
+});
+
+test("serious findings that are only in a review's text count too", () => {
+  const li = (title, severity) => `<li><div><strong>${title}</strong></div>\n<div><code>a.ts</code>, lines <code>6–9</code> · <strong>Security &amp; Privacy</strong> · <strong>${severity}</strong> · <strong>Quick win</strong></div>\n<div>Details of ${title}.</div></li>\n`;
+  const body = `## Review comments\n<ol>\n${li("One", "Minor")}${li("Two", "Major")}${li("Three", "Trivial")}</ol>`;
+  const found = seriousInReviews([{ user: bot, body, html_url: "r1" }, { user: { login: "someone" }, body }]);
+  assert.deepEqual(found.map((f) => [f.id, f.severity, f.file]), [["a.ts: Two", "major", "a.ts"]]);
+  assert.match(found[0].body, /Details of Two/);
+  assert.doesNotMatch(found[0].body, /Three/);
 });

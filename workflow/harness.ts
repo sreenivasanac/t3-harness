@@ -28,7 +28,7 @@ import { homedir } from "node:os";
 import { join, resolve, dirname, basename } from "node:path";
 import { pickModel, earliestReset, readFallbacks, threadModel, hitDetails, knownOut, label as modelLabel } from "./lib/model-limits.mjs";
 import { threadLimit, configureThread, notifyThread, workflowShow } from "./lib/t3-cli.mjs";
-import { addFindings, seriousComments } from "./lib/findings.mjs";
+import { addFindings, seriousComments, seriousInReviews } from "./lib/findings.mjs";
 import { runReport } from "./lib/run-report.mjs";
 
 const { workflow, step, agent, ask, sleep, stop, title, tags, subject, store, pullRequests, within } = T3;
@@ -313,8 +313,12 @@ async function usageReport(runId, artifacts) {
 async function prComments(url) {
   const m = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/.exec(url);
   if (!m) return []; // not GitHub
-  const { stdout } = await promisify(execFile)("/bin/zsh", ["-lc", 'gh api --paginate --slurp "$1"', "zsh", `repos/${m[1]}/pulls/${m[2]}/comments`], { encoding: "utf8", timeout: 60_000, maxBuffer: 32 * 1024 * 1024 });
-  return seriousComments(JSON.parse(stdout).flat());
+  const rows = async (kind) => {
+    const { stdout } = await promisify(execFile)("/bin/zsh", ["-lc", 'gh api --paginate --slurp "$1"', "zsh", `repos/${m[1]}/pulls/${m[2]}/${kind}`], { encoding: "utf8", timeout: 60_000, maxBuffer: 32 * 1024 * 1024 });
+    return JSON.parse(stdout).flat();
+  };
+  const [comments, reviews] = await Promise.all([rows("comments"), rows("reviews")]);
+  return [...seriousComments(comments), ...seriousInReviews(reviews)];
 }
 
 // The steps a config runs, in order, for the triage card ("explore, plan, build, review x3, ...").
@@ -470,7 +474,7 @@ const CodeRabbitOut = Schema.Struct({ summary: Schema.String, blockers: Schema.N
 const LearnOut = Schema.Struct({ summary: Schema.String, suggestedChecks: Schema.Array(Schema.String) });
 const PrOut = Schema.Struct({ url: Schema.String, trackedSecrets: Schema.Array(Schema.String) });
 const DeployOut = Schema.Struct({ status: Schema.Literals(["live", "failed"]), url: Schema.String, summary: Schema.String });
-const PrComment = Schema.Struct({ id: Schema.Number, severity: Schema.String, file: Schema.String, line: Schema.NullOr(Schema.Number), url: Schema.String, body: Schema.String });
+const PrComment = Schema.Struct({ id: Schema.String, severity: Schema.String, file: Schema.String, line: Schema.NullOr(Schema.Number), url: Schema.String, body: Schema.String });
 const ModelSpec = Schema.Struct({
   instanceId: Schema.String,
   model: Schema.String,
@@ -575,7 +579,13 @@ workflow(
       const last = CHECKS_PLAN.includes(role) ? lastPlanned : CHECKS_BUILD.includes(role) ? lastBuilt : null;
       return last ? [last] : [];
     };
-    const avoidFor = (role) => (CHECKS_PLAN.includes(role) ? [...plannedWith] : CHECKS_BUILD.includes(role) ? [...builtWith] : []);
+    // The other reviewer's own model, on the high-risk plans that get two, so a stand-in doesn't review twice.
+    const otherReviewer = (role) => {
+      const other = { review: "review2", review2: "review" }[role];
+      const model = other && plan.value.risk === "high" ? roleOf(other)?.model : null;
+      return model && model !== roleOf(role)?.model ? [model] : [];
+    };
+    const avoidFor = (role) => (CHECKS_PLAN.includes(role) ? [...plannedWith] : CHECKS_BUILD.includes(role) ? [...builtWith, ...otherReviewer(role)] : []);
     // Records the model of a build or plan turn; a finished one is the model its checkers never use.
     const credit = (role, spec, finished) => {
       if (!spec) return;
@@ -1158,8 +1168,12 @@ workflow(
     const scopeGroups = []; // every problem listed so far, with each wording it was reported in
     const handleScope = (prefix, list, allowFix) =>
       Effect.gen(function* () {
-        const items = addFindings(scopeGroups, list);
-        items.splice(MAX_SCOPE_ITEMS);
+        const { fresh: items, repeats } = addFindings(scopeGroups, list);
+        for (const { report, of } of repeats) scopeLog.push(`- ${report.summary}: taken as a repeat of "${of.summary}", not handled on its own`);
+        // Past the limit nothing is asked or fixed, but nothing is lost either.
+        const overflow = items.splice(MAX_SCOPE_ITEMS);
+        savedItems.push(...overflow);
+        scopeLog.push(...overflow.map((item) => `- ${item.summary}${item.file ? ` (${item.file})` : ""}: saved for a new run (more than ${MAX_SCOPE_ITEMS} at once)`));
         const isClear = (item) => item.clearFix && allowFix && !item.setup;
         const choicesFor = (item) => {
           const later = { value: "Save for a new run", description: "Keep it in the project's follow-ups list" };
@@ -1389,8 +1403,9 @@ workflow(
             const answered = yield* must("fix-pr-comments", {
               thread: buildThread,
               brief: brief("fix", { label: "CodeRabbit's comments on the pull request", findings: JSON.stringify(first.value, null, 2) }) +
-                `\n\nIf you changed code, review the new commits with \`cr-review\` (as in the CodeRabbit step) and push \`${branch}\`. Merging is a later step.`,
-              returns: Summary,
+                `\n\nIf you changed code, review the new commits with \`cr-review\` (as in the CodeRabbit step) and push \`${branch}\`. Merging is a later step. ` +
+                "Also return `blockers`: how many of these comments are right and still unfixed (one you judged wrong is not a blocker; say why in the summary).",
+              returns: CodeRabbitOut,
               timeout: "2 hours",
             });
             prCommentNote = answered.value.summary;
@@ -1401,6 +1416,7 @@ workflow(
             const seen = new Set(first.value.map((c) => c.id));
             const fresh = second.outcome === "failed" ? [] : second.value.filter((c) => !seen.has(c.id));
             if (second.outcome === "failed") hold = `CodeRabbit's comments on the fixes could not be read (${second.reason})`;
+            else if (answered.value.blockers > 0) hold = `the builder left ${answered.value.blockers} serious CodeRabbit comments unfixed: ${answered.value.summary}`;
             else if (fresh.length) hold = `CodeRabbit left ${fresh.length} new serious comments on the fixes: ${fresh.map((c) => c.url || c.file).join(", ")}`;
           }
         }
@@ -1412,6 +1428,12 @@ workflow(
           ]);
           go = said?.choice === "Merge anyway";
           if (!go) notRun.push(`merge: ${hold}`);
+          else {
+            // The question may have been open for hours: only a pull request whose checks still pass is merged.
+            at = yield* checks("pr-checks-3");
+            go = passed(at);
+            if (!go) notRun.push("merge: the pull request's checks no longer pass");
+          }
         } else if (!go) notRun.push(`merge: the pull request's checks are ${Option.isSome(at) ? `${at.value.state}/${at.value.checks}` : "still pending after an hour"}`);
         if (go) {
           yield* step("merge", { returns: Schema.Void }, pullRequests.act({ project, url: prUrl }, "merge"));

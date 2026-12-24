@@ -46,26 +46,22 @@ function windowBucket(instanceId, windowId) {
   return FAMILIES.find((f) => windowId.includes(f)) ?? "all";
 }
 
-// T3's latest usage windows for an account: [{ bucket, usedPercent, resetsAt }]. Empty when T3 has none.
-export function readUsage(t3Home, instanceId) {
+// T3's latest reading for an account: { windows: [{ bucket, usedPercent, resetsAt }], checkedAt (ms, or null) }.
+// Both come from one read of the file, so a refresh in between can't pair old windows with a new time.
+function readReading(t3Home, instanceId) {
   const file = join(t3Home, "caches", `${instanceId}.json`);
-  if (!existsSync(file)) return [];
+  if (!existsSync(file)) return { windows: [], checkedAt: null };
   try {
-    const windows = JSON.parse(readFileSync(file, "utf8")).usageLimits?.windows ?? [];
-    return windows.map((w) => ({ bucket: windowBucket(instanceId, w.id), usedPercent: w.usedPercent ?? 0, resetsAt: w.resetsAt ?? null }));
+    const limits = JSON.parse(readFileSync(file, "utf8")).usageLimits ?? {};
+    const windows = (limits.windows ?? []).map((w) => ({ bucket: windowBucket(instanceId, w.id), usedPercent: w.usedPercent ?? 0, resetsAt: w.resetsAt ?? null }));
+    return { windows, checkedAt: Date.parse(limits.checkedAt ?? "") || null };
   } catch {
-    return [];
+    return { windows: [], checkedAt: null };
   }
 }
 
-// When T3 took that reading, in ms, or null.
-function readingTime(t3Home, instanceId) {
-  try {
-    return Date.parse(JSON.parse(readFileSync(join(t3Home, "caches", `${instanceId}.json`), "utf8")).usageLimits.checkedAt) || null;
-  } catch {
-    return null;
-  }
-}
+// The usage windows of that reading. Empty when T3 has none.
+export const readUsage = (t3Home, instanceId) => readReading(t3Home, instanceId).windows;
 
 // True when T3's reading is well after the mark and shows that bucket with quota (a limit reset early by the
 // provider or the owner). Without a window for the bucket, or a time on the mark, the mark stands.
@@ -81,8 +77,7 @@ function disproved(mark, bucket, windows, checkedAt) {
 export function outUntil({ t3Home, instanceId, model, marks = [], now = Date.now() }) {
   const buckets = bucketsFor(instanceId, model);
   const ends = [];
-  const windows = readUsage(t3Home, instanceId);
-  const checkedAt = readingTime(t3Home, instanceId);
+  const { windows, checkedAt } = readReading(t3Home, instanceId);
   for (const m of marks) {
     const [inst, bucket] = m.key.split("/");
     if (inst !== instanceId || !buckets.includes(bucket) || Date.parse(m.resetAt) <= now) continue;
@@ -182,7 +177,7 @@ export function pickModel({ primary, role, fallbacks, exclude = [], avoid = [], 
   }
   const best = usable.sort((a, b) => a.tier - b.tier)[0];
   if (!best) return null;
-  if (best.helped) reasons.push(`${best.spec.model} helped build or plan this, but nothing else has quota`);
+  if (best.helped) reasons.push(`${best.spec.model} helped build, plan or review this, but nothing else has quota`);
   else if (best.near) reasons.push(`${best.spec.model} on ${best.spec.instanceId} is nearly out of quota, but nothing better has any`);
   return { model: best.spec, from: same(best.spec, primary) ? null : primary, why: reasons.join("; ") };
 }

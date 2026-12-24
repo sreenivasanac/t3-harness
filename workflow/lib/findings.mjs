@@ -15,12 +15,14 @@ export function sameFinding(a, b) {
   return shared / Math.max(1, Math.min(wa.size, wb.size)) >= 0.5;
 }
 
-// Adds reports to `groups` ([{ item, reports }], kept by the caller for the whole run) and returns the items that
-// are new. A report is compared with every wording already in a group, not only its first, so a third agent's
-// phrasing still matches. One that matches a new item is noted in that item's `why`; one that matches an item
-// from an earlier call is dropped, because that item was already handled.
+// Adds reports to `groups` ([{ item, reports }], kept by the caller for the whole run) and returns { fresh, repeats }.
+// `fresh`: the new items. A report is compared with every wording already in a group, not only its first, so a third
+// agent's phrasing still matches; one that matches a new item is noted in that item's `why`.
+// `repeats`: [{ report, of }], reports in other words that match an item from an earlier call. They are not asked
+// again, but the caller lists them, because matching by words can be wrong.
 export function addFindings(groups, list) {
   const fresh = [];
+  const repeats = [];
   for (const s of list) {
     const group = groups.find((g) => g.reports.some((r) => sameFinding(r, s)));
     if (!group) {
@@ -31,9 +33,11 @@ export function addFindings(groups, list) {
     }
     const known = group.reports.some((r) => r.summary === s.summary);
     group.reports.push(s);
-    if (!known && fresh.includes(group.item)) group.item.why = `${group.item.why}\nAlso reported as: ${s.summary}`;
+    if (known) continue;
+    if (fresh.includes(group.item)) group.item.why = `${group.item.why}\nAlso reported as: ${s.summary}`;
+    else repeats.push({ report: s, of: group.item });
   }
-  return fresh;
+  return { fresh, repeats };
 }
 
 const CODERABBIT = "coderabbitai[bot]";
@@ -49,6 +53,20 @@ export function seriousComments(rows) {
     const head = String(c.body ?? "").replace(/<!--[\s\S]*?-->/g, "").trim().split("\n")[0];
     const m = SEVERITY.exec(head);
     if (!m) return [];
-    return [{ id: c.id, severity: (m[1] ?? m[2]).toLowerCase(), file: c.path ?? "", line: c.line ?? c.original_line ?? null, url: c.html_url ?? "", body: String(c.body).slice(0, 4000) }];
+    return [{ id: String(c.id), severity: (m[1] ?? m[2]).toLowerCase(), file: c.path ?? "", line: c.line ?? c.original_line ?? null, url: c.html_url ?? "", body: String(c.body).slice(0, 4000) }];
+  });
+}
+
+// Findings CodeRabbit lists only in a review's text (outside the changed lines), as
+// "<li><div><strong>title</strong></div><div><code>file</code>, lines ... · <strong>Major</strong> ...": the critical
+// and major ones, from the rows of pulls/<n>/reviews. A new review can repeat one, so its id is its file and title.
+const BODY_FINDING = /<li><div><strong>(.*?)<\/strong><\/div>\s*<div><code>(.*?)<\/code>(.*?)<\/div>([\s\S]*?)(?=<li><div><strong>|$)/g;
+export function seriousInReviews(rows) {
+  return rows.flatMap((r) => {
+    if (r.user?.login !== CODERABBIT) return [];
+    return [...String(r.body ?? "").matchAll(BODY_FINDING)].flatMap(([, title, file, meta, rest]) => {
+      const severity = /<strong>(critical|major)<\/strong>/i.exec(meta)?.[1];
+      return severity ? [{ id: `${file}: ${title}`, severity: severity.toLowerCase(), file, line: null, url: r.html_url ?? "", body: `${title}\n${rest}`.slice(0, 4000) }] : [];
+    });
   });
 }
