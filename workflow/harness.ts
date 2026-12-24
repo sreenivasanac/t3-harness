@@ -1504,13 +1504,14 @@ workflow(
               thread: first.thread,
               brief:
                 `The builder's answer to your findings:\n${fixed.value.summary}\n\nMove this worktree to the new commits (\`git checkout --detach ${branch}\`), ` +
-                "check each fix, and judge each finding the builder left on its merits. Then give the final verdict by the same rules. There is no further fix round: in `findings`, list only what is still open.",
+                "check each fix, and judge each finding the builder left on its merits. Then give the final verdict by the same rules, on the branch as it stands now. There is no further fix round, so `merge` here means without more changes: a blocker still open is a `hold`. In `findings`, list what is still open, for the owner to follow up.",
               returns: MergeCheckOut,
               timeout: "1 hour",
             });
             if (!again) return leave([...notes, "The second model could not check the changes."].join("\n"));
             last = again;
             notes.push(`Second model, after the changes: ${last.value.verdict}. ${last.value.summary}`);
+            if (last.value.findings.length) notes.push(`Still open, for you to follow up: ${last.value.findings.map((f) => `${f.problem} (${f.file})`).join("; ")}`);
             // The pull request's checks register on the new commits a little after the push.
             yield* sleep(`settle-${name}`, "2 minutes");
           }
