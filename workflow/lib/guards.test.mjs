@@ -151,6 +151,7 @@ test("detectChecks respects opt-out, base config, services.yaml, pnpm, npm and u
         "cd ./backend && uv run pytest",
         "cd backend/ && uv run pytest",
         "cd backend && uv run pytest -v",
+        "CDPATH= cd backend && uv run pytest",
         "uv --directory backend run pytest",
         "cd . && uv --directory backend run pytest",
       ]) {
@@ -169,7 +170,7 @@ test("detectChecks respects opt-out, base config, services.yaml, pnpm, npm and u
         ], `failed for ${script}`);
       }
 
-      // Unrecognized, dynamic, exit-masking, --project, or restricted pytest scripts never suppress root or backend pytest.
+      // Unrecognized, dynamic, exit-masking, comment, PYTEST_ADDOPTS, --project, or restricted pytest scripts never suppress root or backend pytest.
       for (const script of [
         "cd services/api && uv run pytest",
         "cd $BACKEND_DIR && uv run pytest",
@@ -184,6 +185,11 @@ test("detectChecks respects opt-out, base config, services.yaml, pnpm, npm and u
         "uv run pytest | cat",
         "! uv run pytest",
         "uv --project backend run pytest",
+        "echo skipped # && uv run pytest",
+        "PYTEST_ADDOPTS='-k smoke' pytest",
+        "export PYTEST_ADDOPTS='-k smoke' && pytest",
+        "CDPATH=/tmp cd backend && uv run pytest",
+        "pushd backend && uv run pytest",
       ]) {
         const files = {
           "pnpm-lock.yaml": "",
@@ -197,6 +203,26 @@ test("detectChecks respects opt-out, base config, services.yaml, pnpm, npm and u
         }), [
           "pnpm run test:backend",
           "uv run pytest",
+          "cd backend && uv run pytest",
+        ], `failed for ${script}`);
+      }
+
+      // Harmless inline env prefixes and quoted/mid-word '#' still record root coverage.
+      for (const script of [
+        "CI=1 pytest -v",
+        "echo 'a # b' && uv run pytest",
+      ]) {
+        const files = {
+          "pnpm-lock.yaml": "",
+          "package.json": JSON.stringify({ scripts: { "test:root": script } }),
+          "pyproject.toml": "[dependency-groups]\ndev = ['pytest']\n",
+          "backend/pyproject.toml": "[dependency-groups]\ndev = ['pytest']\n",
+        };
+        assert.deepEqual(detectChecks(monoDir, {
+          readFile: (rel) => files[rel] ?? null,
+          hasPath: (rel) => rootAndBackendPaths.has(rel),
+        }), [
+          "pnpm run test:root",
           "cd backend && uv run pytest",
         ], `failed for ${script}`);
       }

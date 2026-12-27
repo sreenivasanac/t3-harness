@@ -141,6 +141,7 @@ const UNIT_TEST_SCRIPT = /^test:(?!watch$|e2e$|live$|smoke$|integration$|perf$|b
 const BROWSER_OR_LIVE_BODY = /\b(playwright|cypress)\b/i;
 const SAFE_PYTEST_ARG = /^(?:-[vq]+|--verbose|--quiet|-s|-x|--exitfirst|--color=(?:yes|no|auto)|--tb=(?:auto|long|short|line|native|no)|--no-header|--no-summary|--strict-markers|-r[fEsxXpPaA]+)$/;
 const SAFE_UV_FLAGS = new Set(["--frozen", "--locked", "--no-sync", "--offline", "--isolated", "--no-dev", "--all-extras", "-q", "--quiet", "-v", "--verbose"]);
+const UNSAFE_CWD_CMDS = new Set(["pushd", "popd", "builtin", "command", "eval", "exec", "source", "."]);
 
 const splitAndChain = (body) => {
   const parts = [];
@@ -157,7 +158,8 @@ const splitAndChain = (body) => {
     }
     if (ch === "'" || ch === '"') { quote = ch; cur += ch; continue; }
     if (ch === "\\" && i + 1 < body.length) { cur += ch + body[++i]; continue; }
-    if (ch === "`" || ch === "$" || ch === "\n" || ch === "\r") return null;
+    if (ch === "`" || ch === "$" || ch === "\n" || ch === "\r" || ch === "{" || ch === "}") return null;
+    if (ch === "#" && (i === 0 || /[\s&|;()<>]/.test(body[i - 1]))) return null;
     if (ch === "(") { depth += 1; cur += ch; continue; }
     if (ch === ")") {
       if (depth === 0) return null;
@@ -247,7 +249,7 @@ export function detectChecks(project, { baseConfig = {}, services = null, readFi
   const pytestDirs = new Set();
   const normalizePytestDir = (raw) => {
     const cleaned = String(raw ?? "").trim().replace(/\\/g, "/");
-    if (!cleaned || cleaned.startsWith("/") || cleaned.startsWith("-") || cleaned.includes("$") || cleaned.includes("`")) return null;
+    if (!cleaned || cleaned.startsWith("/") || cleaned.startsWith("-") || cleaned.startsWith("~") || cleaned.includes("$") || cleaned.includes("`")) return null;
     const norm = posix.normalize(cleaned).replace(/\/+$/, "");
     if (norm === "." || norm === "") return "";
     if (norm === ".." || norm.startsWith("../")) return null;
@@ -255,6 +257,7 @@ export function detectChecks(project, { baseConfig = {}, services = null, readFi
   };
   const recordPytestDir = (body) => {
     if (!/\bpytest\b/i.test(body)) return;
+    if (/\b(?:PYTEST_ADDOPTS|UV_PROJECT|UV_DIRECTORY|UV_WORKING_DIRECTORY)\b/.test(body)) return;
     const parts = splitAndChain(body);
     if (!parts) return;
     let cwd = "";
@@ -262,8 +265,19 @@ export function detectChecks(project, { baseConfig = {}, services = null, readFi
       if (isSingleSubshell(part)) continue; // subshell cd cannot alter enclosing cwd
       const tokens = tokenizeSimple(part);
       if (!tokens || tokens.length === 0) return;
-      if (tokens[0] === "cd") {
-        let idx = 1;
+      let i = 0;
+      while (i < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i])) {
+        if (tokens[i].startsWith("CDPATH=") && tokens[i] !== "CDPATH=") return;
+        i += 1;
+      }
+      if (i >= tokens.length) continue;
+      if (UNSAFE_CWD_CMDS.has(tokens[i])) return;
+      if (tokens[i] === "export") {
+        if (tokens.slice(i + 1).some((t) => /^CDPATH(?:=|$)/.test(t))) return;
+        continue;
+      }
+      if (tokens[i] === "cd") {
+        let idx = i + 1;
         if (tokens[idx] === "--") idx += 1;
         if (idx !== tokens.length - 1) return;
         const stepDir = normalizePytestDir(tokens[idx]);
@@ -273,9 +287,6 @@ export function detectChecks(project, { baseConfig = {}, services = null, readFi
         cwd = nextCwd;
         continue;
       }
-      let i = 0;
-      while (i < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i])) i += 1;
-      if (i >= tokens.length) continue;
       let dirOverride = null;
       if (tokens[i] === "uv") {
         i += 1;
