@@ -143,6 +143,22 @@ test("detectChecks respects opt-out, base config, services.yaml, pnpm, npm and u
         "cd backend && uv run ruff check .",
         "cd backend && uv run pytest",
       ]);
+
+      // Root Python project + backend test:backend script: keeps root pytest without duplicating backend.
+      const rootAndBackendFiles = {
+        "pnpm-lock.yaml": "",
+        "package.json": JSON.stringify({ scripts: { "test:backend": "cd backend && uv run pytest" } }),
+        "pyproject.toml": "[dependency-groups]\ndev = ['pytest']\n",
+        "backend/pyproject.toml": "[dependency-groups]\ndev = ['pytest']\n",
+      };
+      const rootAndBackendPaths = new Set(["pnpm-lock.yaml", "package.json", "tests", "pyproject.toml", "backend/tests", "backend/pyproject.toml"]);
+      assert.deepEqual(detectChecks(monoDir, {
+        readFile: (rel) => rootAndBackendFiles[rel] ?? null,
+        hasPath: (rel) => rootAndBackendPaths.has(rel),
+      }), [
+        "pnpm run test:backend",
+        "uv run pytest",
+      ]);
     } finally { rmSync(monoDir, { recursive: true }); }
   } finally { rmSync(dir, { recursive: true }); }
 });

@@ -50,8 +50,16 @@ const SHARED_MEMORY = join(AGENTS_HOME, "memory");
 const SETTINGS_FILE = "settings.json";
 // Shown as a link on every question card. The Harness Console (`t3-harness-console`) answers the same
 // questions with checkboxes, side-by-side mockups and inline plan review.
-const CONSOLE_BASE = (globalThis.process?.env?.HARNESS_CONSOLE_URL ?? `http://127.0.0.1:${globalThis.process?.env?.HARNESS_CONSOLE_PORT ?? 4317}`).trim();
-const CONSOLE_URL = CONSOLE_BASE.includes("#") ? CONSOLE_BASE : `${CONSOLE_BASE.replace(/\/+$/, "")}/#inbox`;
+const CONSOLE_URL = (() => {
+  const raw = (globalThis.process?.env?.HARNESS_CONSOLE_URL ?? `http://127.0.0.1:${globalThis.process?.env?.HARNESS_CONSOLE_PORT ?? 4317}`).trim();
+  try {
+    const u = new URL(raw);
+    if (!u.hash) u.hash = "#inbox";
+    return u.toString();
+  } catch {
+    return raw.includes("#") ? raw : `${raw.replace(/\/+$/, "")}/#inbox`;
+  }
+})();
 const CONSOLE_LINK = [{ label: "Open in Harness Console", url: CONSOLE_URL }];
 const PROMPTS = ["common", "triage", "explore", "clarify", "plan", "plancheck", "design", "build", "review", "fix", "simplify", "polish", "test", "verify", "coderabbit", "risk", "pr", "mergecheck", "deploy", "learn"];
 // Roles every profile must have, and the role whose model a missing optional one borrows.
@@ -297,7 +305,9 @@ function setupRun(payload, runId, routed) {
   // The profile gives every role; harness or project files may still override single fields of a role.
   config.roles = mergeRoles(mergeRoles(profile.roles, harnessConfig.roles), overrides.roles);
   config.runtimeModes = { ...(profile.runtimeModes ?? {}), ...(config.runtimeModes ?? {}) };
-  config.allowSameModelCheck = config.allowSameModelCheck ?? profile.allowSameModelCheck ?? false;
+  const rawSame = config.allowSameModelCheck ?? profile.allowSameModelCheck ?? false;
+  if (typeof rawSame !== "boolean") throw new Error(`allowSameModelCheck must be boolean, got ${JSON.stringify(rawSame)}`);
+  config.allowSameModelCheck = rawSame;
   if (payload.deploy === false) config.deploy = false;
   config.pools = { ...DEFAULT_POOLS, ...readJson(join(HARNESS_HOME, "pools.json")) };
   if (payload.lock !== undefined) config.lock = payload.lock;

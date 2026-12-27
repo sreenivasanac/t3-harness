@@ -156,7 +156,12 @@ export function detectChecks(project, { baseConfig = {}, services = null, readFi
   });
   const found = [];
   let hasRootTest = false;
-  let hasPytest = false;
+  const pytestDirs = new Set();
+  const recordPytestDir = (body) => {
+    if (!/\bpytest\b/i.test(body)) return;
+    const m = /\bcd\s+["']?([A-Za-z0-9_.-]+)["']?\s*&&/i.exec(body);
+    pytestDirs.add(m ? m[1] : "");
+  };
   const pkgText = read("package.json");
   if (typeof pkgText === "string" && pkgText.trim()) {
     try {
@@ -170,7 +175,7 @@ export function detectChecks(project, { baseConfig = {}, services = null, readFi
         found.push(`${runner} ${name}`);
         if (name === "test") {
           hasRootTest = true;
-          if (/\bpytest\b/i.test(body)) hasPytest = true;
+          recordPytestDir(body);
         }
       }
       if (!hasRootTest) {
@@ -181,7 +186,7 @@ export function detectChecks(project, { baseConfig = {}, services = null, readFi
           if (INTERACTIVE_SCRIPT.test(body) && !/--run\b|\bCI=1\b/.test(body)) continue;
           if (BROWSER_OR_LIVE_BODY.test(body)) continue;
           found.push(`${runner} ${name}`);
-          if (/\bpytest\b/i.test(body)) hasPytest = true;
+          recordPytestDir(body);
         }
       }
     } catch {}
@@ -198,9 +203,9 @@ export function detectChecks(project, { baseConfig = {}, services = null, readFi
         const ruffCmd = `${prefix}uv run ruff check .`;
         if (!found.includes(ruffCmd)) found.push(ruffCmd);
       }
-      if (!hasPytest && /pytest/i.test(pyprojectText)) {
+      if (!pytestDirs.has(dir) && /pytest/i.test(pyprojectText)) {
         found.push(`${prefix}uv run pytest`);
-        hasPytest = true;
+        pytestDirs.add(dir);
       }
     } catch {}
   }
