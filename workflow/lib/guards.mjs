@@ -139,6 +139,94 @@ export function formatServicesNote(services) {
 const INTERACTIVE_SCRIPT = /(?:^|[\s;&|(])(?:--watch(?:All|-all)?(?:=true)?|watch)(?=$|[\s;&|)])|(?:^|[\s;&|(])vite\s*$|\bnext\s+dev\b/i;
 const UNIT_TEST_SCRIPT = /^test:(?!watch$|e2e$|live$|smoke$|integration$|perf$|bench$)[a-z0-9_-]+$/i;
 const BROWSER_OR_LIVE_BODY = /\b(playwright|cypress)\b/i;
+const SAFE_PYTEST_ARG = /^(?:-[vq]+|--verbose|--quiet|-s|-x|--exitfirst|--color=(?:yes|no|auto)|--tb=(?:auto|long|short|line|native|no)|--no-header|--no-summary|--strict-markers|-r[fEsxXpPaA]+)$/;
+const SAFE_UV_FLAGS = new Set(["--frozen", "--locked", "--no-sync", "--offline", "--isolated", "--no-dev", "--all-extras", "-q", "--quiet", "-v", "--verbose"]);
+
+const splitAndChain = (body) => {
+  const parts = [];
+  let cur = "";
+  let quote = null;
+  let depth = 0;
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+    if (quote) {
+      if (ch === "\\" && quote === '"' && i + 1 < body.length) { cur += ch + body[++i]; continue; }
+      if (ch === quote) quote = null;
+      cur += ch;
+      continue;
+    }
+    if (ch === "'" || ch === '"') { quote = ch; cur += ch; continue; }
+    if (ch === "\\" && i + 1 < body.length) { cur += ch + body[++i]; continue; }
+    if (ch === "`" || ch === "$" || ch === "\n" || ch === "\r") return null;
+    if (ch === "(") { depth += 1; cur += ch; continue; }
+    if (ch === ")") {
+      if (depth === 0) return null;
+      depth -= 1;
+      cur += ch;
+      continue;
+    }
+    if (depth === 0) {
+      if (ch === "&" && body[i + 1] === "&") { parts.push(cur.trim()); cur = ""; i += 1; continue; }
+      if (ch === ";" || ch === "|" || ch === "&" || ch === "<" || ch === ">") return null;
+    }
+    cur += ch;
+  }
+  if (quote || depth !== 0) return null;
+  parts.push(cur.trim());
+  if (parts.some((p) => !p || /^!\s*/.test(p))) return null;
+  return parts;
+};
+
+const isSingleSubshell = (s) => {
+  if (!s.startsWith("(") || !s.endsWith(")")) return false;
+  let depth = 0;
+  let quote = null;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (quote) {
+      if (ch === "\\" && quote === '"' && i + 1 < s.length) { i += 1; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"') { quote = ch; continue; }
+    if (ch === "\\" && i + 1 < s.length) { i += 1; continue; }
+    if (ch === "(") depth += 1;
+    else if (ch === ")") {
+      depth -= 1;
+      if (depth === 0 && i < s.length - 1) return false;
+      if (depth < 0) return false;
+    }
+  }
+  return depth === 0 && !quote;
+};
+
+const tokenizeSimple = (stmt) => {
+  const tokens = [];
+  let cur = "";
+  let inTok = false;
+  let quote = null;
+  for (let i = 0; i < stmt.length; i++) {
+    const ch = stmt[i];
+    if (quote) {
+      if (ch === "\\" && quote === '"' && i + 1 < stmt.length) { cur += stmt[++i]; continue; }
+      if (ch === quote) quote = null;
+      else cur += ch;
+      continue;
+    }
+    if (ch === "'" || ch === '"') { quote = ch; inTok = true; continue; }
+    if (ch === "\\" && i + 1 < stmt.length) { cur += stmt[++i]; inTok = true; continue; }
+    if (ch === "(" || ch === ")") return null;
+    if (/\s/.test(ch)) {
+      if (inTok) { tokens.push(cur); cur = ""; inTok = false; }
+      continue;
+    }
+    cur += ch;
+    inTok = true;
+  }
+  if (quote) return null;
+  if (inTok) tokens.push(cur);
+  return tokens;
+};
 
 // Deterministic check commands to run in the worktree (base config overrides, then services.yaml, then auto-detect).
 // `readFile` and `hasPath` let callers resolve manifests/lockfiles from baseRef instead of the working copy.
@@ -165,40 +253,72 @@ export function detectChecks(project, { baseConfig = {}, services = null, readFi
     if (norm === ".." || norm.startsWith("../")) return null;
     return norm;
   };
-  const SAFE_PYTEST_ARG = /^(?:-[vq]+|--verbose|--quiet|-s|-x|--exitfirst|--color=(?:yes|no|auto)|--tb=(?:auto|long|short|line|native|no)|--no-header|--no-summary|--strict-markers|-r[fEsxXpPaA]+)$/;
   const recordPytestDir = (body) => {
-    const pytestMatch = /(?:^|[\s;&|(/])pytest(?=$|[\s;&|)])/i.exec(body);
-    if (!pytestMatch) return;
-    const afterPytest = body
-      .slice(pytestMatch.index + pytestMatch[0].length)
-      .split(/&&|\|\||[;|)]/)[0]
-      .trim();
-    if (afterPytest) {
-      const tokens = afterPytest.split(/\s+/);
-      if (!tokens.every((tok) => SAFE_PYTEST_ARG.test(tok))) return;
+    if (!/\bpytest\b/i.test(body)) return;
+    const parts = splitAndChain(body);
+    if (!parts) return;
+    let cwd = "";
+    for (const part of parts) {
+      if (isSingleSubshell(part)) continue; // subshell cd cannot alter enclosing cwd
+      const tokens = tokenizeSimple(part);
+      if (!tokens || tokens.length === 0) return;
+      if (tokens[0] === "cd") {
+        let idx = 1;
+        if (tokens[idx] === "--") idx += 1;
+        if (idx !== tokens.length - 1) return;
+        const stepDir = normalizePytestDir(tokens[idx]);
+        if (stepDir === null) return;
+        const nextCwd = normalizePytestDir(cwd ? posix.join(cwd, stepDir || ".") : (stepDir || "."));
+        if (nextCwd === null) return;
+        cwd = nextCwd;
+        continue;
+      }
+      let i = 0;
+      while (i < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i])) i += 1;
+      if (i >= tokens.length) continue;
+      let dirOverride = null;
+      if (tokens[i] === "uv") {
+        i += 1;
+        let sawRun = false;
+        let okUv = true;
+        while (i < tokens.length) {
+          const t = tokens[i];
+          if (!sawRun && t === "run") { sawRun = true; i += 1; continue; }
+          if (t === "--directory" || t === "-C") {
+            if (dirOverride !== null || i + 1 >= tokens.length) { okUv = false; break; }
+            dirOverride = tokens[i + 1];
+            i += 2;
+            continue;
+          }
+          if (t.startsWith("--directory=")) {
+            if (dirOverride !== null) { okUv = false; break; }
+            dirOverride = t.slice("--directory=".length);
+            i += 1;
+            continue;
+          }
+          if (SAFE_UV_FLAGS.has(t)) { i += 1; continue; }
+          break;
+        }
+        if (!okUv || !sawRun) continue; // e.g. --project, uv sync, or unknown uv flags: do not record
+      } else if (["poetry", "pipenv", "pdm"].includes(tokens[i]) && tokens[i + 1] === "run") {
+        i += 2;
+      }
+      if (i + 2 <= tokens.length && /(?:^|\/)python3?$/i.test(tokens[i]) && tokens[i + 1] === "-m") {
+        i += 2;
+      }
+      if (i >= tokens.length || !/(?:^|\/)pytest$/i.test(tokens[i])) continue;
+      const args = tokens.slice(i + 1);
+      if (!args.every((tok) => SAFE_PYTEST_ARG.test(tok))) continue;
+      let runDir = cwd;
+      if (dirOverride !== null) {
+        const flagDir = normalizePytestDir(dirOverride);
+        if (flagDir === null) continue;
+        const composed = normalizePytestDir(cwd ? posix.join(cwd, flagDir || ".") : (flagDir || "."));
+        if (composed === null) continue;
+        runDir = composed;
+      }
+      pytestDirs.add(runDir);
     }
-    const beforePytest = body.slice(0, pytestMatch.index);
-    let dir = "";
-    if (/\bcd\b/i.test(beforePytest)) {
-      const cdMatches = [...beforePytest.matchAll(/\bcd\s+(?:--\s+)?(?:"([^"]+)"|'([^']+)'|([^\s;&|()]+))/gi)];
-      if (cdMatches.length !== 1) return;
-      const cdDir = normalizePytestDir(cdMatches[0][1] ?? cdMatches[0][2] ?? cdMatches[0][3]);
-      if (cdDir === null) return;
-      dir = cdDir;
-    }
-    if (/(?:--directory|--project)(?:=|\s|$)|(?:^|[\s;&|(])-C(?:\s|$)/.test(beforePytest)) {
-      const flagMatches = [
-        ...beforePytest.matchAll(/(?:--directory|--project)(?:=|\s+)(?:"([^"]+)"|'([^']+)'|([^\s;&|()]+))|(?:^|[\s;&|(])-C\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|()]+))/g),
-      ];
-      if (flagMatches.length !== 1) return;
-      const m = flagMatches[0];
-      const flagDir = normalizePytestDir(m[1] ?? m[2] ?? m[3] ?? m[4] ?? m[5] ?? m[6]);
-      if (flagDir === null) return;
-      const composed = normalizePytestDir(dir ? posix.join(dir, flagDir || ".") : (flagDir || "."));
-      if (composed === null) return;
-      dir = composed;
-    }
-    pytestDirs.add(dir);
   };
   const pkgText = read("package.json");
   if (typeof pkgText === "string" && pkgText.trim()) {

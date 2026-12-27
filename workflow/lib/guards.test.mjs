@@ -169,7 +169,7 @@ test("detectChecks respects opt-out, base config, services.yaml, pnpm, npm and u
         ], `failed for ${script}`);
       }
 
-      // Unrecognized, dynamic, or restricted pytest scripts never suppress root or backend pytest.
+      // Unrecognized, dynamic, exit-masking, --project, or restricted pytest scripts never suppress root or backend pytest.
       for (const script of [
         "cd services/api && uv run pytest",
         "cd $BACKEND_DIR && uv run pytest",
@@ -179,6 +179,11 @@ test("detectChecks respects opt-out, base config, services.yaml, pnpm, npm and u
         "uv run pytest -m 'not slow'",
         "cd backend && uv run pytest -k auth",
         "uv --directory backend run pytest tests/unit",
+        "uv run pytest || true",
+        "uv run pytest; echo done",
+        "uv run pytest | cat",
+        "! uv run pytest",
+        "uv --project backend run pytest",
       ]) {
         const files = {
           "pnpm-lock.yaml": "",
@@ -195,6 +200,21 @@ test("detectChecks respects opt-out, base config, services.yaml, pnpm, npm and u
           "cd backend && uv run pytest",
         ], `failed for ${script}`);
       }
+
+      // Subshell cd does not alter enclosing cwd: records root coverage and still adds backend pytest.
+      const subshellFiles = {
+        "pnpm-lock.yaml": "",
+        "package.json": JSON.stringify({ scripts: { test: "(cd backend && uv sync) && uv run pytest" } }),
+        "pyproject.toml": "[dependency-groups]\ndev = ['pytest']\n",
+        "backend/pyproject.toml": "[dependency-groups]\ndev = ['pytest']\n",
+      };
+      assert.deepEqual(detectChecks(monoDir, {
+        readFile: (rel) => subshellFiles[rel] ?? null,
+        hasPath: (rel) => rootAndBackendPaths.has(rel),
+      }), [
+        "pnpm run test",
+        "cd backend && uv run pytest",
+      ]);
 
       // Jest watch-all flags are excluded while one-shot and explicitly disabled watch flags stay.
       const jestFiles = {
