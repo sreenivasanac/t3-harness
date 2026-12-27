@@ -1,7 +1,7 @@
 // Deterministic guard, readiness, services.yaml, and CodeRabbit parsing helpers for harness.ts.
 // Pure functions plus small read-only filesystem checks; zero external dependencies.
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 
 // High-blast-radius paths that bump review risk to "high" regardless of the planner's self-rating.
 export const DEFAULT_HOT_ZONES = [
@@ -136,7 +136,7 @@ export function formatServicesNote(services) {
   return lines.join("\n");
 }
 
-const INTERACTIVE_SCRIPT = /--watch\b|\bwatch\b|vite\s*$|next\s+dev\b/i;
+const INTERACTIVE_SCRIPT = /(?:^|[\s;&|(])(?:--watch(?:All|-all)?(?:=true)?|watch)(?=$|[\s;&|)])|(?:^|[\s;&|(])vite\s*$|\bnext\s+dev\b/i;
 const UNIT_TEST_SCRIPT = /^test:(?!watch$|e2e$|live$|smoke$|integration$|perf$|bench$)[a-z0-9_-]+$/i;
 const BROWSER_OR_LIVE_BODY = /\b(playwright|cypress)\b/i;
 
@@ -157,10 +157,33 @@ export function detectChecks(project, { baseConfig = {}, services = null, readFi
   const found = [];
   let hasRootTest = false;
   const pytestDirs = new Set();
+  const normalizePytestDir = (raw) => {
+    const cleaned = String(raw ?? "").trim().replace(/\\/g, "/");
+    if (!cleaned || cleaned.startsWith("/") || cleaned.startsWith("-") || cleaned.includes("$") || cleaned.includes("`")) return null;
+    const norm = posix.normalize(cleaned).replace(/\/+$/, "");
+    if (norm === "." || norm === "") return "";
+    if (norm === ".." || norm.startsWith("../")) return null;
+    return norm;
+  };
   const recordPytestDir = (body) => {
-    if (!/\bpytest\b/i.test(body)) return;
-    const m = /\bcd\s+["']?([A-Za-z0-9_.-]+)["']?\s*&&/i.exec(body);
-    pytestDirs.add(m ? m[1] : "");
+    const pytestMatch = /\bpytest\b/i.exec(body);
+    if (!pytestMatch) return;
+    const beforePytest = body.slice(0, pytestMatch.index);
+    if (/\bcd\b/i.test(beforePytest)) {
+      const cdMatches = [...beforePytest.matchAll(/\bcd\s+(?:--\s+)?(?:"([^"]+)"|'([^']+)'|([^\s;&|()]+))/gi)];
+      if (cdMatches.length === 1) {
+        const dir = normalizePytestDir(cdMatches[0][1] ?? cdMatches[0][2] ?? cdMatches[0][3]);
+        if (dir !== null) pytestDirs.add(dir);
+      }
+      return;
+    }
+    const uvDirMatch = /--directory(?:=|\s+)(?:"([^"]+)"|'([^']+)'|([^\s;&|()]+))/i.exec(body);
+    if (uvDirMatch) {
+      const dir = normalizePytestDir(uvDirMatch[1] ?? uvDirMatch[2] ?? uvDirMatch[3]);
+      if (dir !== null) pytestDirs.add(dir);
+      return;
+    }
+    pytestDirs.add("");
   };
   const pkgText = read("package.json");
   if (typeof pkgText === "string" && pkgText.trim()) {

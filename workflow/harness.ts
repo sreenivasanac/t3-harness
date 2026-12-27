@@ -305,9 +305,12 @@ function setupRun(payload, runId, routed) {
   // The profile gives every role; harness or project files may still override single fields of a role.
   config.roles = mergeRoles(mergeRoles(profile.roles, harnessConfig.roles), overrides.roles);
   config.runtimeModes = { ...(profile.runtimeModes ?? {}), ...(config.runtimeModes ?? {}) };
-  const rawSame = config.allowSameModelCheck ?? profile.allowSameModelCheck ?? false;
-  if (typeof rawSame !== "boolean") throw new Error(`allowSameModelCheck must be boolean, got ${JSON.stringify(rawSame)}`);
-  config.allowSameModelCheck = rawSame;
+  for (const [src, val] of [["config", config.allowSameModelCheck], ["profile", profile.allowSameModelCheck]]) {
+    if (val !== undefined && typeof val !== "boolean") {
+      throw new Error(`${src} allowSameModelCheck must be boolean, got ${JSON.stringify(val)}`);
+    }
+  }
+  config.allowSameModelCheck = config.allowSameModelCheck ?? profile.allowSameModelCheck ?? false;
   if (payload.deploy === false) config.deploy = false;
   config.pools = { ...DEFAULT_POOLS, ...readJson(join(HARNESS_HOME, "pools.json")) };
   if (payload.lock !== undefined) config.lock = payload.lock;
@@ -788,6 +791,7 @@ workflow(
     let lastPlanned = null; // the model of the last plan turn that finished: plan checkers never use it
     const modelSwaps = []; // which steps ran on a stand-in and why, in the run's result
     const keepModel = new Set(); // threads the owner gave the run: they keep their model until a limit forces a move
+    const strictIndependentThread = new Set(); // threads (e.g. night-time mergecheck) that always exclude builder models
     const note = (res, inst) => {
       const id = res?.thread?.threadId;
       if (id && inst) instanceOf.set(id, inst);
@@ -798,8 +802,8 @@ workflow(
     const instOf = (opts) => opts.model?.instanceId ?? instanceOf.get(opts.thread?.threadId);
     const pooled = (inst, eff) => (inst ? within(`account:${inst}`, { limit: cfg.pools?.[inst] ?? DEFAULT_POOL_LIMIT }, eff) : eff);
     const sameSpec = (a, b) => a.instanceId === b.instanceId && a.model === b.model;
-    const excludeFor = (role) => {
-      if (cfg.allowSameModelCheck) return [];
+    const excludeFor = (role, strictIndependent = false) => {
+      if (cfg.allowSameModelCheck && !strictIndependent) return [];
       const last = CHECKS_PLAN.includes(role) ? lastPlanned : CHECKS_BUILD.includes(role) ? lastBuilt : null;
       return last ? [last] : [];
     };
@@ -812,8 +816,8 @@ workflow(
       const model = other && (effectivePlanRisk ?? plan.value.risk) === "high" ? reviewerOn.get(other) ?? roleOf(other)?.model : null;
       return model && model !== roleOf(role)?.model ? [model] : [];
     };
-    const avoidFor = (role) => {
-      if (cfg.allowSameModelCheck) return CHECKS_BUILD.includes(role) ? otherReviewer(role) : [];
+    const avoidFor = (role, strictIndependent = false) => {
+      if (cfg.allowSameModelCheck && !strictIndependent) return CHECKS_BUILD.includes(role) ? otherReviewer(role) : [];
       return CHECKS_PLAN.includes(role) ? [...plannedWith] : CHECKS_BUILD.includes(role) ? [...builtWith, ...otherReviewer(role)] : [];
     };
     // Records the model of a build or plan turn; a finished one is the model its checkers never use.
@@ -827,27 +831,27 @@ workflow(
       payload.notifyThread ? step.try(`tell-${name}`, { returns: Schema.String }, Effect.promise(() => notifyThread(payload.notifyThread, text))) : Effect.void;
     // The model a role should run on now: its profile model, else the first stand-in with quota (fallbacks.json).
     const readMarks = Effect.map(store.entries(LIMITS_PREFIX, LimitMark), (rows) => rows.map((r) => ({ key: r.key.slice(LIMITS_PREFIX.length), resetAt: r.value.resetAt, seenAt: r.value.seenAt })));
-    const pick = (name, role, primary, skip = []) =>
+    const pick = (name, role, primary, skip = [], strictIndependent = false) =>
       Effect.gen(function* () {
         const remember = (p) => { if (p && ["review", "review2"].includes(role)) reviewerOn.set(role, p.model.model); return p; };
         // Remembered inside the step, because the two reviewers pick at the same time, and after it for a replay,
         // which does not run the step again.
         return remember(yield* step(name, { returns: Pick }, Effect.gen(function* () {
           const marks = yield* readMarks;
-          return remember(pickModel({ primary, role, fallbacks: readFallbacks(HARNESS_HOME), exclude: excludeFor(role), avoid: avoidFor(role), skip, t3Home: T3_HOME, marks }));
+          return remember(pickModel({ primary, role, fallbacks: readFallbacks(HARNESS_HOME), exclude: excludeFor(role, strictIndependent), avoid: avoidFor(role, strictIndependent), skip, t3Home: T3_HOME, marks }));
         })));
       });
     // A model for a fresh step. With every allowed model out of quota it sleeps until the first reset and picks again
     // (up to MAX_WAITS times). Null when nothing is allowed: every model it may use built or planned what it checks.
-    const chooseModel = (name, role, primary) =>
+    const chooseModel = (name, role, primary, strictIndependent = false) =>
       Effect.gen(function* () {
         for (let i = 1; i <= MAX_WAITS; i++) {
           const key = i === 1 ? name : `${name}~wait${i}`;
-          const p = yield* pick(`pick-${key}`, role, primary);
+          const p = yield* pick(`pick-${key}`, role, primary, [], strictIndependent);
           if (p) return p;
           const reset = yield* step(`reset-${key}`, { returns: Schema.Struct({ until: Schema.NullOr(Schema.String), at: Schema.String }) }, Effect.gen(function* () {
             const marks = yield* readMarks;
-            return { until: earliestReset({ primary, role, fallbacks: readFallbacks(HARNESS_HOME), exclude: excludeFor(role), t3Home: T3_HOME, marks }), at: new Date().toISOString() };
+            return { until: earliestReset({ primary, role, fallbacks: readFallbacks(HARNESS_HOME), exclude: excludeFor(role, strictIndependent), t3Home: T3_HOME, marks }), at: new Date().toISOString() };
           }));
           if (!reset.until) return null;
           const minutes = Math.max(1, Math.ceil((Date.parse(reset.until) - Date.parse(reset.at)) / 60_000) + 2);
@@ -884,19 +888,20 @@ workflow(
     // Returns { r, o }: the last agent.try result and the options it ran with.
     const routed = (name, opts) =>
       Effect.gen(function* () {
-        const { role: freshRole, ...rest } = opts;
+        const { role: freshRole, strictIndependent: optStrict, ...rest } = opts;
         const continued = opts.thread?.threadId;
         const role = freshRole ?? (continued ? roleOfThread.get(continued) : undefined);
+        const strictIndependent = Boolean(optStrict || (continued && strictIndependentThread.has(continued)));
         let o = rest;
         if (freshRole) {
           const primary = roleOf(freshRole);
-          const p = primary ? yield* chooseModel(name, freshRole, primary) : null;
+          const p = primary ? yield* chooseModel(name, freshRole, primary, strictIndependent) : null;
           o = { ...rest, model: p ? p.model : primary };
           if (p?.from) swapped(name, p.from, p.model, p.why, false);
           if (primary && !p) modelSwaps.push(`${name}: no other model may check this (or none had quota), so it ran on ${modelLabel(primary)}`);
         } else if (role && continued && roleOf(role) && modelOfThread.get(continued) && !keepModel.has(continued)) {
           const current = modelOfThread.get(continued);
-          const p = yield* pick(`pick-${name}`, role, roleOf(role));
+          const p = yield* pick(`pick-${name}`, role, roleOf(role), [], strictIndependent);
           if (p && !sameSpec(p.model, current)) {
             yield* moveThread(name, continued, p.model);
             swapped(name, current, p.model, p.from ? p.why : "its limit has reset");
@@ -910,6 +915,7 @@ workflow(
           note(r, inst);
           const tid = r.thread?.threadId;
           if (tid && role) roleOfThread.set(tid, role);
+          if (tid && strictIndependent) strictIndependentThread.add(tid);
           if (tid && o.model) modelOfThread.set(tid, o.model);
           const now = (tid && modelOfThread.get(tid)) ?? o.model;
           // A turn that failed may still have written code or plan, so its model counts as a builder or planner too.
@@ -933,14 +939,14 @@ workflow(
             // Another failure (a crash, a timeout with quota left): one more try on a different model before giving up.
             if (triedOther) return { r, o };
             triedOther = true;
-            const p = yield* pick(`pick-${stepName}-other`, role, roleOf(role) ?? now, [now]);
+            const p = yield* pick(`pick-${stepName}-other`, role, roleOf(role) ?? now, [now], strictIndependent);
             if (!p) return { r, o };
             yield* moveThread(stepName, tid, p.model);
             swapped(stepName, now, p.model, `its turn failed: ${String(hit.error).slice(0, 160)}`);
             o = { thread: r.thread, ...carryOn(opts, `The model that was working on this step (${modelLabel(now)}) stopped early (${String(hit.error).slice(0, 200)}), so you (${modelLabel(p.model)}) take over this thread. Continue the task from where it stopped; don't redo finished work.`) };
             continue;
           }
-          const p = yield* pick(`pick-${stepName}-next`, role, roleOf(role) ?? now, [now]);
+          const p = yield* pick(`pick-${stepName}-next`, role, roleOf(role) ?? now, [now], strictIndependent);
           if (p) {
             yield* moveThread(stepName, tid, p.model);
             swapped(stepName, now, p.model, `${now.model} hit its usage limit, which resets ${hit.resetAt}`);
@@ -951,7 +957,7 @@ workflow(
             yield* tell(`wait-${stepName}`, `Harness run ${run.id}: every model step ${name} may use is out of quota; it waits ${minutes} minutes, until ${hit.resetAt}.`);
             yield* sleep(`wait-${stepName}`, `${minutes} minutes`);
             // The first model back may not be this thread's: move to whichever has quota now.
-            const back = yield* pick(`pick-${stepName}-after`, role, roleOf(role) ?? now);
+            const back = yield* pick(`pick-${stepName}-after`, role, roleOf(role) ?? now, [], strictIndependent);
             if (back && !sameSpec(back.model, now)) {
               yield* moveThread(`${stepName}-after`, tid, back.model);
               swapped(`${stepName}-after`, now, back.model, "first model with quota after the wait");
@@ -1817,6 +1823,7 @@ workflow(
           if (pr.value.trackedSecrets.length) return leave("Not sent to a second model: secret files in git always wait for you.");
           const first = yield* maybe(`review-${name}`, {
             ...newThread("review"),
+            strictIndependent: true,
             brief: brief("mergecheck", { ...planVars, branch, pr: prUrl, why: doubts.map((d) => `- ${d}`).join("\n"), results }),
             workspace: { type: "worktree", baseRef: branch },
             returns: MergeCheckOut,

@@ -145,19 +145,74 @@ test("detectChecks respects opt-out, base config, services.yaml, pnpm, npm and u
       ]);
 
       // Root Python project + backend test:backend script: keeps root pytest without duplicating backend.
-      const rootAndBackendFiles = {
-        "pnpm-lock.yaml": "",
-        "package.json": JSON.stringify({ scripts: { "test:backend": "cd backend && uv run pytest" } }),
-        "pyproject.toml": "[dependency-groups]\ndev = ['pytest']\n",
-        "backend/pyproject.toml": "[dependency-groups]\ndev = ['pytest']\n",
-      };
       const rootAndBackendPaths = new Set(["pnpm-lock.yaml", "package.json", "tests", "pyproject.toml", "backend/tests", "backend/pyproject.toml"]);
+      for (const script of [
+        "cd backend && uv run pytest",
+        "cd ./backend && uv run pytest",
+        "cd backend/ && uv run pytest",
+      ]) {
+        const files = {
+          "pnpm-lock.yaml": "",
+          "package.json": JSON.stringify({ scripts: { "test:backend": script } }),
+          "pyproject.toml": "[dependency-groups]\ndev = ['pytest']\n",
+          "backend/pyproject.toml": "[dependency-groups]\ndev = ['pytest']\n",
+        };
+        assert.deepEqual(detectChecks(monoDir, {
+          readFile: (rel) => files[rel] ?? null,
+          hasPath: (rel) => rootAndBackendPaths.has(rel),
+        }), [
+          "pnpm run test:backend",
+          "uv run pytest",
+        ], `failed for ${script}`);
+      }
+
+      // Unrecognized or dynamic cd target never suppresses root or backend pytest.
+      for (const script of [
+        "cd services/api && uv run pytest",
+        "cd $BACKEND_DIR && uv run pytest",
+      ]) {
+        const files = {
+          "pnpm-lock.yaml": "",
+          "package.json": JSON.stringify({ scripts: { "test:backend": script } }),
+          "pyproject.toml": "[dependency-groups]\ndev = ['pytest']\n",
+          "backend/pyproject.toml": "[dependency-groups]\ndev = ['pytest']\n",
+        };
+        assert.deepEqual(detectChecks(monoDir, {
+          readFile: (rel) => files[rel] ?? null,
+          hasPath: (rel) => rootAndBackendPaths.has(rel),
+        }), [
+          "pnpm run test:backend",
+          "uv run pytest",
+          "cd backend && uv run pytest",
+        ], `failed for ${script}`);
+      }
+
+      // Jest watch-all flags are excluded while one-shot and explicitly disabled watch flags stay.
+      const jestFiles = {
+        "pnpm-lock.yaml": "",
+        "package.json": JSON.stringify({
+          scripts: {
+            "test:wa": "jest --watchAll",
+            "test:wa2": "jest --watch-all",
+            "test:wa3": "jest --watchAll=true",
+            "test:w": "jest --watch=true",
+            "test:unit": "jest",
+            "test:nowatch": "jest --watchAll=false",
+            "test:nowatch2": "jest --watch-all=false",
+            "test:nowatch3": "jest --watch=false",
+            "test:nowatch4": "jest --no-watchAll",
+          },
+        }),
+      };
       assert.deepEqual(detectChecks(monoDir, {
-        readFile: (rel) => rootAndBackendFiles[rel] ?? null,
-        hasPath: (rel) => rootAndBackendPaths.has(rel),
+        readFile: (rel) => jestFiles[rel] ?? null,
+        hasPath: (rel) => rel in jestFiles,
       }), [
-        "pnpm run test:backend",
-        "uv run pytest",
+        "pnpm run test:nowatch",
+        "pnpm run test:nowatch2",
+        "pnpm run test:nowatch3",
+        "pnpm run test:nowatch4",
+        "pnpm run test:unit",
       ]);
     } finally { rmSync(monoDir, { recursive: true }); }
   } finally { rmSync(dir, { recursive: true }); }
