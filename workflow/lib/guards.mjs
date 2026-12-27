@@ -1,7 +1,7 @@
 // Deterministic guard, readiness, services.yaml, and CodeRabbit parsing helpers for harness.ts.
 // Pure functions plus small read-only filesystem checks; zero external dependencies.
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 
 // High-blast-radius paths that bump review risk to "high" regardless of the planner's self-rating.
 export const DEFAULT_HOT_ZONES = [
@@ -136,7 +136,99 @@ export function formatServicesNote(services) {
   return lines.join("\n");
 }
 
-const INTERACTIVE_SCRIPT = /--watch\b|\bwatch\b|vite\s*$|next\s+dev\b/i;
+const INTERACTIVE_SCRIPT = /(?:^|[\s;&|(])(?:--watch(?:All|-all)?(?:=true)?|watch)(?=$|[\s;&|)])|(?:^|[\s;&|(])vite\s*$|\bnext\s+dev\b/i;
+const UNIT_TEST_SCRIPT = /^test:(?!watch$|e2e$|live$|smoke$|integration$|perf$|bench$)[a-z0-9_-]+$/i;
+const BROWSER_OR_LIVE_BODY = /\b(playwright|cypress)\b/i;
+const SAFE_PYTEST_ARG = /^(?:-[vq]+|--verbose|--quiet|-s|-x|--exitfirst|--color=(?:yes|no|auto)|--tb=(?:auto|long|short|line|native|no)|--no-header|--no-summary|--strict-markers|-r[fEsxXpPaA]+)$/;
+const SAFE_UV_FLAGS = new Set(["--frozen", "--locked", "--no-sync", "--offline", "--isolated", "--no-dev", "--all-extras", "-q", "--quiet", "-v", "--verbose"]);
+const UNSAFE_CWD_CMDS = new Set(["pushd", "popd", "builtin", "command", "eval", "exec", "source", "."]);
+
+const splitAndChain = (body) => {
+  const parts = [];
+  let cur = "";
+  let quote = null;
+  let depth = 0;
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+    if (quote) {
+      if (ch === "\\" && quote === '"' && i + 1 < body.length) { cur += ch + body[++i]; continue; }
+      if (ch === quote) quote = null;
+      cur += ch;
+      continue;
+    }
+    if (ch === "'" || ch === '"') { quote = ch; cur += ch; continue; }
+    if (ch === "\\" && i + 1 < body.length) { cur += ch + body[++i]; continue; }
+    if (ch === "`" || ch === "$" || ch === "\n" || ch === "\r" || ch === "{" || ch === "}") return null;
+    if (ch === "#" && (i === 0 || /[\s&|;()<>]/.test(body[i - 1]))) return null;
+    if (ch === "(") { depth += 1; cur += ch; continue; }
+    if (ch === ")") {
+      if (depth === 0) return null;
+      depth -= 1;
+      cur += ch;
+      continue;
+    }
+    if (depth === 0) {
+      if (ch === "&" && body[i + 1] === "&") { parts.push(cur.trim()); cur = ""; i += 1; continue; }
+      if (ch === ";" || ch === "|" || ch === "&" || ch === "<" || ch === ">") return null;
+    }
+    cur += ch;
+  }
+  if (quote || depth !== 0) return null;
+  parts.push(cur.trim());
+  if (parts.some((p) => !p || /^!\s*/.test(p))) return null;
+  return parts;
+};
+
+const isSingleSubshell = (s) => {
+  if (!s.startsWith("(") || !s.endsWith(")")) return false;
+  let depth = 0;
+  let quote = null;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (quote) {
+      if (ch === "\\" && quote === '"' && i + 1 < s.length) { i += 1; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"') { quote = ch; continue; }
+    if (ch === "\\" && i + 1 < s.length) { i += 1; continue; }
+    if (ch === "(") depth += 1;
+    else if (ch === ")") {
+      depth -= 1;
+      if (depth === 0 && i < s.length - 1) return false;
+      if (depth < 0) return false;
+    }
+  }
+  return depth === 0 && !quote;
+};
+
+const tokenizeSimple = (stmt) => {
+  const tokens = [];
+  let cur = "";
+  let inTok = false;
+  let quote = null;
+  for (let i = 0; i < stmt.length; i++) {
+    const ch = stmt[i];
+    if (quote) {
+      if (ch === "\\" && quote === '"' && i + 1 < stmt.length) { cur += stmt[++i]; continue; }
+      if (ch === quote) quote = null;
+      else cur += ch;
+      continue;
+    }
+    if (ch === "'" || ch === '"') { quote = ch; inTok = true; continue; }
+    if (ch === "\\" && i + 1 < stmt.length) { cur += stmt[++i]; inTok = true; continue; }
+    if (ch === "(" || ch === ")") return null;
+    if (/\s/.test(ch)) {
+      if (inTok) { tokens.push(cur); cur = ""; inTok = false; }
+      continue;
+    }
+    cur += ch;
+    inTok = true;
+  }
+  if (quote) return null;
+  if (inTok) tokens.push(cur);
+  return tokens;
+};
 
 // Deterministic check commands to run in the worktree (base config overrides, then services.yaml, then auto-detect).
 // `readFile` and `hasPath` let callers resolve manifests/lockfiles from baseRef instead of the working copy.
@@ -152,29 +244,141 @@ export function detectChecks(project, { baseConfig = {}, services = null, readFi
     const full = join(project, rel);
     return existsSync(full) ? readFileSync(full, "utf8") : null;
   });
+  const found = [];
+  let hasRootTest = false;
+  const pytestDirs = new Set();
+  const normalizePytestDir = (raw) => {
+    const cleaned = String(raw ?? "").trim().replace(/\\/g, "/");
+    if (!cleaned || cleaned.startsWith("/") || cleaned.startsWith("-") || cleaned.startsWith("~") || cleaned.includes("$") || cleaned.includes("`")) return null;
+    const norm = posix.normalize(cleaned).replace(/\/+$/, "");
+    if (norm === "." || norm === "") return "";
+    if (norm === ".." || norm.startsWith("../")) return null;
+    return norm;
+  };
+  const recordPytestDir = (body) => {
+    if (!/\bpytest\b/i.test(body)) return;
+    if (/\b(?:PYTEST_ADDOPTS|UV_PROJECT|UV_DIRECTORY|UV_WORKING_DIRECTORY)\b/.test(body)) return;
+    const parts = splitAndChain(body);
+    if (!parts) return;
+    let cwd = "";
+    for (const part of parts) {
+      if (isSingleSubshell(part)) continue; // subshell cd cannot alter enclosing cwd
+      const tokens = tokenizeSimple(part);
+      if (!tokens || tokens.length === 0) return;
+      let i = 0;
+      while (i < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i])) {
+        if (tokens[i].startsWith("CDPATH=") && tokens[i] !== "CDPATH=") return;
+        i += 1;
+      }
+      if (i >= tokens.length) continue;
+      if (UNSAFE_CWD_CMDS.has(tokens[i])) return;
+      if (tokens[i] === "export") {
+        if (tokens.slice(i + 1).some((t) => /^CDPATH(?:=|$)/.test(t))) return;
+        continue;
+      }
+      if (tokens[i] === "cd") {
+        let idx = i + 1;
+        if (tokens[idx] === "--") idx += 1;
+        if (idx !== tokens.length - 1) return;
+        const stepDir = normalizePytestDir(tokens[idx]);
+        if (stepDir === null) return;
+        const nextCwd = normalizePytestDir(cwd ? posix.join(cwd, stepDir || ".") : (stepDir || "."));
+        if (nextCwd === null) return;
+        cwd = nextCwd;
+        continue;
+      }
+      let dirOverride = null;
+      if (tokens[i] === "uv") {
+        i += 1;
+        let sawRun = false;
+        let okUv = true;
+        while (i < tokens.length) {
+          const t = tokens[i];
+          if (!sawRun && t === "run") { sawRun = true; i += 1; continue; }
+          if (t === "--directory" || t === "-C") {
+            if (dirOverride !== null || i + 1 >= tokens.length) { okUv = false; break; }
+            dirOverride = tokens[i + 1];
+            i += 2;
+            continue;
+          }
+          if (t.startsWith("--directory=")) {
+            if (dirOverride !== null) { okUv = false; break; }
+            dirOverride = t.slice("--directory=".length);
+            i += 1;
+            continue;
+          }
+          if (SAFE_UV_FLAGS.has(t)) { i += 1; continue; }
+          break;
+        }
+        if (!okUv || !sawRun) continue; // e.g. --project, uv sync, or unknown uv flags: do not record
+      } else if (["poetry", "pipenv", "pdm"].includes(tokens[i]) && tokens[i + 1] === "run") {
+        i += 2;
+      }
+      if (i + 2 <= tokens.length && /(?:^|\/)python3?$/i.test(tokens[i]) && tokens[i + 1] === "-m") {
+        i += 2;
+      }
+      if (i >= tokens.length || !/(?:^|\/)pytest$/i.test(tokens[i])) continue;
+      const args = tokens.slice(i + 1);
+      if (!args.every((tok) => SAFE_PYTEST_ARG.test(tok))) continue;
+      let runDir = cwd;
+      if (dirOverride !== null) {
+        const flagDir = normalizePytestDir(dirOverride);
+        if (flagDir === null) continue;
+        const composed = normalizePytestDir(cwd ? posix.join(cwd, flagDir || ".") : (flagDir || "."));
+        if (composed === null) continue;
+        runDir = composed;
+      }
+      pytestDirs.add(runDir);
+    }
+  };
   const pkgText = read("package.json");
   if (typeof pkgText === "string" && pkgText.trim()) {
     try {
       const pkg = JSON.parse(pkgText);
       const scripts = pkg.scripts ?? {};
       const runner = exists("pnpm-lock.yaml") ? "pnpm run" : "npm run";
-      const found = [];
       for (const name of ["typecheck", "lint", "test"]) {
         const body = scripts[name];
         if (typeof body !== "string" || !body.trim()) continue;
         if (INTERACTIVE_SCRIPT.test(body) && !/--run\b|\bCI=1\b/.test(body)) continue;
         found.push(`${runner} ${name}`);
+        if (name === "test") {
+          hasRootTest = true;
+          recordPytestDir(body);
+        }
       }
-      if (found.length > 0) return found;
+      if (!hasRootTest) {
+        for (const name of Object.keys(scripts).sort()) {
+          if (!UNIT_TEST_SCRIPT.test(name)) continue;
+          const body = scripts[name];
+          if (typeof body !== "string" || !body.trim()) continue;
+          if (INTERACTIVE_SCRIPT.test(body) && !/--run\b|\bCI=1\b/.test(body)) continue;
+          if (BROWSER_OR_LIVE_BODY.test(body)) continue;
+          found.push(`${runner} ${name}`);
+          recordPytestDir(body);
+        }
+      }
     } catch {}
   }
-  if (exists("tests")) {
+  for (const dir of ["", "backend"]) {
+    const testsDir = dir ? `${dir}/tests` : "tests";
+    const pyprojectPath = dir ? `${dir}/pyproject.toml` : "pyproject.toml";
+    if (!exists(testsDir)) continue;
     try {
-      const pyprojectText = read("pyproject.toml");
-      if (typeof pyprojectText === "string" && /pytest/i.test(pyprojectText)) return ["uv run pytest"];
+      const pyprojectText = read(pyprojectPath);
+      if (typeof pyprojectText !== "string" || !pyprojectText.trim()) continue;
+      const prefix = dir ? `cd ${dir} && ` : "";
+      if (/\[tool\.ruff\b|\bruff\b/i.test(pyprojectText)) {
+        const ruffCmd = `${prefix}uv run ruff check .`;
+        if (!found.includes(ruffCmd)) found.push(ruffCmd);
+      }
+      if (!pytestDirs.has(dir) && /pytest/i.test(pyprojectText)) {
+        found.push(`${prefix}uv run pytest`);
+        pytestDirs.add(dir);
+      }
     } catch {}
   }
-  return [];
+  return found;
 }
 
 // Non-blocking repo readiness warnings reported by preflight().

@@ -103,6 +103,173 @@ test("detectChecks respects opt-out, base config, services.yaml, pnpm, npm and u
         hasPath: (rel) => rel in baseFiles,
       }), ["pnpm run test"]);
     } finally { rmSync(baseOnlyDir, { recursive: true }); }
+
+    // Hybrid JS + Python monorepo with test:* scripts (no duplicate pytest, skips watch/e2e).
+    const monoDir = mkdtempSync(join(tmpdir(), "guards-mono-"));
+    try {
+      writeFileSync(join(monoDir, "pnpm-lock.yaml"), "");
+      writeFileSync(join(monoDir, "package.json"), JSON.stringify({
+        scripts: {
+          typecheck: "pnpm -r typecheck",
+          "test:web": "pnpm --filter web test",
+          "test:ext": "pnpm --filter ext test",
+          "test:backend": "cd backend && uv run pytest -v",
+          "test:watch": "vitest",
+          "test:e2e": "playwright test",
+        },
+      }));
+      mkdirSync(join(monoDir, "backend", "tests"), { recursive: true });
+      writeFileSync(join(monoDir, "backend", "pyproject.toml"), "[tool.ruff]\nline-length = 100\n[dependency-groups]\ndev = ['pytest', 'ruff']\n");
+      assert.deepEqual(detectChecks(monoDir), [
+        "pnpm run typecheck",
+        "pnpm run test:backend",
+        "pnpm run test:ext",
+        "pnpm run test:web",
+        "cd backend && uv run ruff check .",
+      ]);
+
+      // Without test:backend, adds backend pytest too.
+      const baseFilesNoPy = {
+        "pnpm-lock.yaml": "",
+        "package.json": JSON.stringify({ scripts: { "test:web": "vitest run" } }),
+        "backend/pyproject.toml": "[tool.ruff]\n[dependency-groups]\ndev = ['pytest', 'ruff']\n",
+      };
+      const basePathsNoPy = new Set(["pnpm-lock.yaml", "package.json", "backend/tests", "backend/pyproject.toml"]);
+      assert.deepEqual(detectChecks(monoDir, {
+        readFile: (rel) => baseFilesNoPy[rel] ?? null,
+        hasPath: (rel) => basePathsNoPy.has(rel),
+      }), [
+        "pnpm run test:web",
+        "cd backend && uv run ruff check .",
+        "cd backend && uv run pytest",
+      ]);
+
+      // Root Python project + backend test:backend script: keeps root pytest without duplicating backend.
+      const rootAndBackendPaths = new Set(["pnpm-lock.yaml", "package.json", "tests", "pyproject.toml", "backend/tests", "backend/pyproject.toml"]);
+      for (const script of [
+        "cd backend && uv run pytest",
+        "cd ./backend && uv run pytest",
+        "cd backend/ && uv run pytest",
+        "cd backend && uv run pytest -v",
+        "CDPATH= cd backend && uv run pytest",
+        "uv --directory backend run pytest",
+        "cd . && uv --directory backend run pytest",
+      ]) {
+        const files = {
+          "pnpm-lock.yaml": "",
+          "package.json": JSON.stringify({ scripts: { "test:backend": script } }),
+          "pyproject.toml": "[dependency-groups]\ndev = ['pytest']\n",
+          "backend/pyproject.toml": "[dependency-groups]\ndev = ['pytest']\n",
+        };
+        assert.deepEqual(detectChecks(monoDir, {
+          readFile: (rel) => files[rel] ?? null,
+          hasPath: (rel) => rootAndBackendPaths.has(rel),
+        }), [
+          "pnpm run test:backend",
+          "uv run pytest",
+        ], `failed for ${script}`);
+      }
+
+      // Unrecognized, dynamic, exit-masking, comment, PYTEST_ADDOPTS, --project, or restricted pytest scripts never suppress root or backend pytest.
+      for (const script of [
+        "cd services/api && uv run pytest",
+        "cd $BACKEND_DIR && uv run pytest",
+        "cd . && uv --directory $DIR run pytest",
+        "uv run pytest backend/tests",
+        "uv run pytest -k smoke",
+        "uv run pytest -m 'not slow'",
+        "cd backend && uv run pytest -k auth",
+        "uv --directory backend run pytest tests/unit",
+        "uv run pytest || true",
+        "uv run pytest; echo done",
+        "uv run pytest | cat",
+        "! uv run pytest",
+        "uv --project backend run pytest",
+        "echo skipped # && uv run pytest",
+        "PYTEST_ADDOPTS='-k smoke' pytest",
+        "export PYTEST_ADDOPTS='-k smoke' && pytest",
+        "CDPATH=/tmp cd backend && uv run pytest",
+        "pushd backend && uv run pytest",
+      ]) {
+        const files = {
+          "pnpm-lock.yaml": "",
+          "package.json": JSON.stringify({ scripts: { "test:backend": script } }),
+          "pyproject.toml": "[dependency-groups]\ndev = ['pytest']\n",
+          "backend/pyproject.toml": "[dependency-groups]\ndev = ['pytest']\n",
+        };
+        assert.deepEqual(detectChecks(monoDir, {
+          readFile: (rel) => files[rel] ?? null,
+          hasPath: (rel) => rootAndBackendPaths.has(rel),
+        }), [
+          "pnpm run test:backend",
+          "uv run pytest",
+          "cd backend && uv run pytest",
+        ], `failed for ${script}`);
+      }
+
+      // Harmless inline env prefixes and quoted/mid-word '#' still record root coverage.
+      for (const script of [
+        "CI=1 pytest -v",
+        "echo 'a # b' && uv run pytest",
+      ]) {
+        const files = {
+          "pnpm-lock.yaml": "",
+          "package.json": JSON.stringify({ scripts: { "test:root": script } }),
+          "pyproject.toml": "[dependency-groups]\ndev = ['pytest']\n",
+          "backend/pyproject.toml": "[dependency-groups]\ndev = ['pytest']\n",
+        };
+        assert.deepEqual(detectChecks(monoDir, {
+          readFile: (rel) => files[rel] ?? null,
+          hasPath: (rel) => rootAndBackendPaths.has(rel),
+        }), [
+          "pnpm run test:root",
+          "cd backend && uv run pytest",
+        ], `failed for ${script}`);
+      }
+
+      // Subshell cd does not alter enclosing cwd: records root coverage and still adds backend pytest.
+      const subshellFiles = {
+        "pnpm-lock.yaml": "",
+        "package.json": JSON.stringify({ scripts: { test: "(cd backend && uv sync) && uv run pytest" } }),
+        "pyproject.toml": "[dependency-groups]\ndev = ['pytest']\n",
+        "backend/pyproject.toml": "[dependency-groups]\ndev = ['pytest']\n",
+      };
+      assert.deepEqual(detectChecks(monoDir, {
+        readFile: (rel) => subshellFiles[rel] ?? null,
+        hasPath: (rel) => rootAndBackendPaths.has(rel),
+      }), [
+        "pnpm run test",
+        "cd backend && uv run pytest",
+      ]);
+
+      // Jest watch-all flags are excluded while one-shot and explicitly disabled watch flags stay.
+      const jestFiles = {
+        "pnpm-lock.yaml": "",
+        "package.json": JSON.stringify({
+          scripts: {
+            "test:wa": "jest --watchAll",
+            "test:wa2": "jest --watch-all",
+            "test:wa3": "jest --watchAll=true",
+            "test:w": "jest --watch=true",
+            "test:unit": "jest",
+            "test:nowatch": "jest --watchAll=false",
+            "test:nowatch2": "jest --watch-all=false",
+            "test:nowatch3": "jest --watch=false",
+            "test:nowatch4": "jest --no-watchAll",
+          },
+        }),
+      };
+      assert.deepEqual(detectChecks(monoDir, {
+        readFile: (rel) => jestFiles[rel] ?? null,
+        hasPath: (rel) => rel in jestFiles,
+      }), [
+        "pnpm run test:nowatch",
+        "pnpm run test:nowatch2",
+        "pnpm run test:nowatch3",
+        "pnpm run test:nowatch4",
+        "pnpm run test:unit",
+      ]);
+    } finally { rmSync(monoDir, { recursive: true }); }
   } finally { rmSync(dir, { recursive: true }); }
 });
 

@@ -47,6 +47,7 @@ export function diff(parent, effective) {
 
 // Rejects a model profile the workflow would fail on. `effective` is the profile after its "inherits" chain.
 export function validateProfile(effective) {
+  if (effective.allowSameModelCheck !== undefined && typeof effective.allowSameModelCheck !== "boolean") return "allowSameModelCheck must be on or off";
   for (const r of ROLES) {
     const role = effective.roles?.[r];
     if (!role && OPTIONAL_ROLES.includes(r)) continue;
@@ -70,6 +71,7 @@ export function validateConfig(cfg) {
   for (const [r, mode] of Object.entries(cfg.runtimeModes ?? {})) if (!RUNTIME_MODES.includes(mode)) return `step "${r}": unknown permission mode "${mode}"`;
   for (const s of Object.keys(cfg.stages ?? {})) if (typeof cfg.stages[s] !== "boolean") return `stage "${s}" must be on or off`;
   if (cfg.autopilot !== undefined && typeof cfg.autopilot !== "boolean") return "autopilot must be on or off";
+  if (cfg.allowSameModelCheck !== undefined && typeof cfg.allowSameModelCheck !== "boolean") return "allowSameModelCheck must be on or off";
   if (cfg.deploy !== undefined && typeof cfg.deploy !== "boolean") return "deploy must be on or off";
   if (cfg.hotZones !== undefined && (!Array.isArray(cfg.hotZones) || cfg.hotZones.some((x) => typeof x !== "string"))) return "hotZones must be a list of globs";
   if (cfg.checks !== undefined && (!Array.isArray(cfg.checks) || cfg.checks.some((x) => typeof x !== "string"))) return "checks must be a list of commands";
