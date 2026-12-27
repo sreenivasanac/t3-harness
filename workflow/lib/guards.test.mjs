@@ -150,6 +150,9 @@ test("detectChecks respects opt-out, base config, services.yaml, pnpm, npm and u
         "cd backend && uv run pytest",
         "cd ./backend && uv run pytest",
         "cd backend/ && uv run pytest",
+        "cd backend && uv run pytest -v",
+        "uv --directory backend run pytest",
+        "cd . && uv --directory backend run pytest",
       ]) {
         const files = {
           "pnpm-lock.yaml": "",
@@ -166,10 +169,16 @@ test("detectChecks respects opt-out, base config, services.yaml, pnpm, npm and u
         ], `failed for ${script}`);
       }
 
-      // Unrecognized or dynamic cd target never suppresses root or backend pytest.
+      // Unrecognized, dynamic, or restricted pytest scripts never suppress root or backend pytest.
       for (const script of [
         "cd services/api && uv run pytest",
         "cd $BACKEND_DIR && uv run pytest",
+        "cd . && uv --directory $DIR run pytest",
+        "uv run pytest backend/tests",
+        "uv run pytest -k smoke",
+        "uv run pytest -m 'not slow'",
+        "cd backend && uv run pytest -k auth",
+        "uv --directory backend run pytest tests/unit",
       ]) {
         const files = {
           "pnpm-lock.yaml": "",

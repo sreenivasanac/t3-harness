@@ -165,25 +165,40 @@ export function detectChecks(project, { baseConfig = {}, services = null, readFi
     if (norm === ".." || norm.startsWith("../")) return null;
     return norm;
   };
+  const SAFE_PYTEST_ARG = /^(?:-[vq]+|--verbose|--quiet|-s|-x|--exitfirst|--color=(?:yes|no|auto)|--tb=(?:auto|long|short|line|native|no)|--no-header|--no-summary|--strict-markers|-r[fEsxXpPaA]+)$/;
   const recordPytestDir = (body) => {
-    const pytestMatch = /\bpytest\b/i.exec(body);
+    const pytestMatch = /(?:^|[\s;&|(/])pytest(?=$|[\s;&|)])/i.exec(body);
     if (!pytestMatch) return;
+    const afterPytest = body
+      .slice(pytestMatch.index + pytestMatch[0].length)
+      .split(/&&|\|\||[;|)]/)[0]
+      .trim();
+    if (afterPytest) {
+      const tokens = afterPytest.split(/\s+/);
+      if (!tokens.every((tok) => SAFE_PYTEST_ARG.test(tok))) return;
+    }
     const beforePytest = body.slice(0, pytestMatch.index);
+    let dir = "";
     if (/\bcd\b/i.test(beforePytest)) {
       const cdMatches = [...beforePytest.matchAll(/\bcd\s+(?:--\s+)?(?:"([^"]+)"|'([^']+)'|([^\s;&|()]+))/gi)];
-      if (cdMatches.length === 1) {
-        const dir = normalizePytestDir(cdMatches[0][1] ?? cdMatches[0][2] ?? cdMatches[0][3]);
-        if (dir !== null) pytestDirs.add(dir);
-      }
-      return;
+      if (cdMatches.length !== 1) return;
+      const cdDir = normalizePytestDir(cdMatches[0][1] ?? cdMatches[0][2] ?? cdMatches[0][3]);
+      if (cdDir === null) return;
+      dir = cdDir;
     }
-    const uvDirMatch = /--directory(?:=|\s+)(?:"([^"]+)"|'([^']+)'|([^\s;&|()]+))/i.exec(body);
-    if (uvDirMatch) {
-      const dir = normalizePytestDir(uvDirMatch[1] ?? uvDirMatch[2] ?? uvDirMatch[3]);
-      if (dir !== null) pytestDirs.add(dir);
-      return;
+    if (/(?:--directory|--project)(?:=|\s|$)|(?:^|[\s;&|(])-C(?:\s|$)/.test(beforePytest)) {
+      const flagMatches = [
+        ...beforePytest.matchAll(/(?:--directory|--project)(?:=|\s+)(?:"([^"]+)"|'([^']+)'|([^\s;&|()]+))|(?:^|[\s;&|(])-C\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|()]+))/g),
+      ];
+      if (flagMatches.length !== 1) return;
+      const m = flagMatches[0];
+      const flagDir = normalizePytestDir(m[1] ?? m[2] ?? m[3] ?? m[4] ?? m[5] ?? m[6]);
+      if (flagDir === null) return;
+      const composed = normalizePytestDir(dir ? posix.join(dir, flagDir || ".") : (flagDir || "."));
+      if (composed === null) return;
+      dir = composed;
     }
-    pytestDirs.add("");
+    pytestDirs.add(dir);
   };
   const pkgText = read("package.json");
   if (typeof pkgText === "string" && pkgText.trim()) {
