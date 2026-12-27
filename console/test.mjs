@@ -8,7 +8,7 @@ const read = (rel) => JSON.parse(readFileSync(new URL(rel, import.meta.url)));
 const full = read("../harness/harnesses/full.json");
 const quick = read("../harness/harnesses/quick.json");
 const bug = read("../harness/harnesses/bug.json");
-const profiles = Object.fromEntries(["default", "quick", "v5"].map((n) => [n, read(`../harness/models/${n}.json`)]));
+const profiles = Object.fromEntries(["default", "quick", "neon", "v5"].map((n) => [n, read(`../harness/models/${n}.json`)]));
 // Same as the server's loadChain: follow "inherits" up to the root.
 const effectiveProfile = (n) => (profiles[n].inherits ? mergeChain(effectiveProfile(profiles[n].inherits), profiles[n]) : profiles[n]);
 
@@ -69,6 +69,12 @@ test("shipped model profiles are valid after inherits, a broken one is not", () 
   assert.equal(validateProfile(optional), null);
   const mode = structuredClone(profiles.default); mode.runtimeModes.plan = "yolo";
   assert.match(validateProfile(mode), /permission mode/);
+  const sameOk = structuredClone(profiles.neon);
+  assert.equal(validateProfile(sameOk), null);
+  sameOk.allowSameModelCheck = "yes";
+  assert.match(validateProfile(sameOk), /allowSameModelCheck/);
+  const cfgSameBad = structuredClone(full); cfgSameBad.allowSameModelCheck = "yes";
+  assert.match(validateConfig(cfgSameBad), /allowSameModelCheck/);
 });
 
 test("a profile saved as its diff from the parent merges back to what was edited", () => {

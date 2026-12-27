@@ -1,0 +1,30 @@
+{
+  "description": "Gemini Neon only (2026-12-26): every role runs on gemini-4-neon (medium/high, no Opus 5.6 or Astra). Checkers run in fresh read-only threads and worktrees on gemini-4-neon.",
+  "allowSameModelCheck": true,
+  "roles": {
+    "triage": { "instanceId": "antigravity", "model": "gemini-4-neon", "options": [{ "id": "thought_level", "value": "low" }] },
+    "explore": { "instanceId": "antigravity", "model": "gemini-4-neon", "options": [{ "id": "thought_level", "value": "medium" }] },
+    "plan": { "instanceId": "antigravity", "model": "gemini-4-neon", "options": [{ "id": "thought_level", "value": "high" }] },
+    "planReview": { "instanceId": "antigravity", "model": "gemini-4-neon", "options": [{ "id": "thought_level", "value": "high" }] },
+    "design": { "instanceId": "antigravity", "model": "gemini-4-neon", "options": [{ "id": "thought_level", "value": "high" }] },
+    "build": { "instanceId": "antigravity", "model": "gemini-4-neon", "options": [{ "id": "thought_level", "value": "high" }] },
+    "review": { "instanceId": "antigravity", "model": "gemini-4-neon", "options": [{ "id": "thought_level", "value": "high" }] },
+    "polish": { "instanceId": "antigravity", "model": "gemini-4-neon", "options": [{ "id": "thought_level", "value": "medium" }] },
+    "test": { "instanceId": "antigravity", "model": "gemini-4-neon", "options": [{ "id": "thought_level", "value": "high" }] },
+    "risk": { "instanceId": "antigravity", "model": "gemini-4-neon", "options": [{ "id": "thought_level", "value": "medium" }] },
+    "memory": { "instanceId": "antigravity", "model": "gemini-4-neon", "options": [{ "id": "thought_level", "value": "medium" }] }
+  },
+  "runtimeModes": {
+    "triage": "auto",
+    "explore": "full-access",
+    "plan": "full-access",
+    "planReview": "full-access",
+    "design": "full-access",
+    "build": "full-access",
+    "review": "full-access",
+    "polish": "full-access",
+    "test": "full-access",
+    "risk": "full-access",
+    "memory": "full-access"
+  }
+}

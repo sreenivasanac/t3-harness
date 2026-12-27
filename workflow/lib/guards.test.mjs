@@ -103,6 +103,47 @@ test("detectChecks respects opt-out, base config, services.yaml, pnpm, npm and u
         hasPath: (rel) => rel in baseFiles,
       }), ["pnpm run test"]);
     } finally { rmSync(baseOnlyDir, { recursive: true }); }
+
+    // Hybrid JS + Python monorepo with test:* scripts (no duplicate pytest, skips watch/e2e).
+    const monoDir = mkdtempSync(join(tmpdir(), "guards-mono-"));
+    try {
+      writeFileSync(join(monoDir, "pnpm-lock.yaml"), "");
+      writeFileSync(join(monoDir, "package.json"), JSON.stringify({
+        scripts: {
+          typecheck: "pnpm -r typecheck",
+          "test:web": "pnpm --filter web test",
+          "test:ext": "pnpm --filter ext test",
+          "test:backend": "cd backend && uv run pytest -v",
+          "test:watch": "vitest",
+          "test:e2e": "playwright test",
+        },
+      }));
+      mkdirSync(join(monoDir, "backend", "tests"), { recursive: true });
+      writeFileSync(join(monoDir, "backend", "pyproject.toml"), "[tool.ruff]\nline-length = 100\n[dependency-groups]\ndev = ['pytest', 'ruff']\n");
+      assert.deepEqual(detectChecks(monoDir), [
+        "pnpm run typecheck",
+        "pnpm run test:backend",
+        "pnpm run test:ext",
+        "pnpm run test:web",
+        "cd backend && uv run ruff check .",
+      ]);
+
+      // Without test:backend, adds backend pytest too.
+      const baseFilesNoPy = {
+        "pnpm-lock.yaml": "",
+        "package.json": JSON.stringify({ scripts: { "test:web": "vitest run" } }),
+        "backend/pyproject.toml": "[tool.ruff]\n[dependency-groups]\ndev = ['pytest', 'ruff']\n",
+      };
+      const basePathsNoPy = new Set(["pnpm-lock.yaml", "package.json", "backend/tests", "backend/pyproject.toml"]);
+      assert.deepEqual(detectChecks(monoDir, {
+        readFile: (rel) => baseFilesNoPy[rel] ?? null,
+        hasPath: (rel) => basePathsNoPy.has(rel),
+      }), [
+        "pnpm run test:web",
+        "cd backend && uv run ruff check .",
+        "cd backend && uv run pytest",
+      ]);
+    } finally { rmSync(monoDir, { recursive: true }); }
   } finally { rmSync(dir, { recursive: true }); }
 });
 

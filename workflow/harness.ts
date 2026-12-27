@@ -1,4 +1,4 @@
-// Multi-model coding harness (v15), modelled on the Vorflux flow:
+// Multi-model coding harness (v16), modelled on the Vorflux flow:
 //   triage (picks the preset) -> preflight -> explore -> clarifying questions -> plan -> decisions -> plan check -> mockups or options -> approval
 //   -> build (worktree) -> hot-zone risk floor -> simplify -> deterministic checks -> cross-vendor review/fix loop -> out-of-scope fixes -> CodeRabbit -> UI polish
 //   -> test/fix loop (fast or deep QA) -> CodeRabbit Verify -> parallel risk + project memory -> PR -> exact-commit merge -> deploy
@@ -50,7 +50,8 @@ const SHARED_MEMORY = join(AGENTS_HOME, "memory");
 const SETTINGS_FILE = "settings.json";
 // Shown as a link on every question card. The Harness Console (`t3-harness-console`) answers the same
 // questions with checkboxes, side-by-side mockups and inline plan review.
-const CONSOLE_URL = `http://127.0.0.1:${globalThis.process?.env?.HARNESS_CONSOLE_PORT ?? 4317}/#inbox`;
+const CONSOLE_BASE = (globalThis.process?.env?.HARNESS_CONSOLE_URL ?? `http://127.0.0.1:${globalThis.process?.env?.HARNESS_CONSOLE_PORT ?? 4317}`).trim();
+const CONSOLE_URL = CONSOLE_BASE.includes("#") ? CONSOLE_BASE : `${CONSOLE_BASE.replace(/\/+$/, "")}/#inbox`;
 const CONSOLE_LINK = [{ label: "Open in Harness Console", url: CONSOLE_URL }];
 const PROMPTS = ["common", "triage", "explore", "clarify", "plan", "plancheck", "design", "build", "review", "fix", "simplify", "polish", "test", "verify", "coderabbit", "risk", "pr", "mergecheck", "deploy", "learn"];
 // Roles every profile must have, and the role whose model a missing optional one borrows.
@@ -296,6 +297,7 @@ function setupRun(payload, runId, routed) {
   // The profile gives every role; harness or project files may still override single fields of a role.
   config.roles = mergeRoles(mergeRoles(profile.roles, harnessConfig.roles), overrides.roles);
   config.runtimeModes = { ...(profile.runtimeModes ?? {}), ...(config.runtimeModes ?? {}) };
+  config.allowSameModelCheck = config.allowSameModelCheck ?? profile.allowSameModelCheck ?? false;
   if (payload.deploy === false) config.deploy = false;
   config.pools = { ...DEFAULT_POOLS, ...readJson(join(HARNESS_HOME, "pools.json")) };
   if (payload.lock !== undefined) config.lock = payload.lock;
@@ -692,7 +694,7 @@ const LimitMark = Schema.Struct({ resetAt: Schema.String, seenAt: Schema.String 
 workflow(
   "harness",
   {
-    version: 15,
+    version: 16,
     payload: Schema.Struct({
       project: Schema.String,
       task: Schema.String,
@@ -787,6 +789,7 @@ workflow(
     const pooled = (inst, eff) => (inst ? within(`account:${inst}`, { limit: cfg.pools?.[inst] ?? DEFAULT_POOL_LIMIT }, eff) : eff);
     const sameSpec = (a, b) => a.instanceId === b.instanceId && a.model === b.model;
     const excludeFor = (role) => {
+      if (cfg.allowSameModelCheck) return [];
       const last = CHECKS_PLAN.includes(role) ? lastPlanned : CHECKS_BUILD.includes(role) ? lastBuilt : null;
       return last ? [last] : [];
     };
@@ -799,7 +802,10 @@ workflow(
       const model = other && (effectivePlanRisk ?? plan.value.risk) === "high" ? reviewerOn.get(other) ?? roleOf(other)?.model : null;
       return model && model !== roleOf(role)?.model ? [model] : [];
     };
-    const avoidFor = (role) => (CHECKS_PLAN.includes(role) ? [...plannedWith] : CHECKS_BUILD.includes(role) ? [...builtWith, ...otherReviewer(role)] : []);
+    const avoidFor = (role) => {
+      if (cfg.allowSameModelCheck) return CHECKS_BUILD.includes(role) ? otherReviewer(role) : [];
+      return CHECKS_PLAN.includes(role) ? [...plannedWith] : CHECKS_BUILD.includes(role) ? [...builtWith, ...otherReviewer(role)] : [];
+    };
     // Records the model of a build or plan turn; a finished one is the model its checkers never use.
     const credit = (role, spec, finished) => {
       if (!spec) return;

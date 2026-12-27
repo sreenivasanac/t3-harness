@@ -137,6 +137,8 @@ export function formatServicesNote(services) {
 }
 
 const INTERACTIVE_SCRIPT = /--watch\b|\bwatch\b|vite\s*$|next\s+dev\b/i;
+const UNIT_TEST_SCRIPT = /^test:(?!watch$|e2e$|live$|smoke$|integration$|perf$|bench$)[a-z0-9_-]+$/i;
+const BROWSER_OR_LIVE_BODY = /\b(playwright|cypress)\b/i;
 
 // Deterministic check commands to run in the worktree (base config overrides, then services.yaml, then auto-detect).
 // `readFile` and `hasPath` let callers resolve manifests/lockfiles from baseRef instead of the working copy.
@@ -152,29 +154,57 @@ export function detectChecks(project, { baseConfig = {}, services = null, readFi
     const full = join(project, rel);
     return existsSync(full) ? readFileSync(full, "utf8") : null;
   });
+  const found = [];
+  let hasRootTest = false;
+  let hasPytest = false;
   const pkgText = read("package.json");
   if (typeof pkgText === "string" && pkgText.trim()) {
     try {
       const pkg = JSON.parse(pkgText);
       const scripts = pkg.scripts ?? {};
       const runner = exists("pnpm-lock.yaml") ? "pnpm run" : "npm run";
-      const found = [];
       for (const name of ["typecheck", "lint", "test"]) {
         const body = scripts[name];
         if (typeof body !== "string" || !body.trim()) continue;
         if (INTERACTIVE_SCRIPT.test(body) && !/--run\b|\bCI=1\b/.test(body)) continue;
         found.push(`${runner} ${name}`);
+        if (name === "test") {
+          hasRootTest = true;
+          if (/\bpytest\b/i.test(body)) hasPytest = true;
+        }
       }
-      if (found.length > 0) return found;
+      if (!hasRootTest) {
+        for (const name of Object.keys(scripts).sort()) {
+          if (!UNIT_TEST_SCRIPT.test(name)) continue;
+          const body = scripts[name];
+          if (typeof body !== "string" || !body.trim()) continue;
+          if (INTERACTIVE_SCRIPT.test(body) && !/--run\b|\bCI=1\b/.test(body)) continue;
+          if (BROWSER_OR_LIVE_BODY.test(body)) continue;
+          found.push(`${runner} ${name}`);
+          if (/\bpytest\b/i.test(body)) hasPytest = true;
+        }
+      }
     } catch {}
   }
-  if (exists("tests")) {
+  for (const dir of ["", "backend"]) {
+    const testsDir = dir ? `${dir}/tests` : "tests";
+    const pyprojectPath = dir ? `${dir}/pyproject.toml` : "pyproject.toml";
+    if (!exists(testsDir)) continue;
     try {
-      const pyprojectText = read("pyproject.toml");
-      if (typeof pyprojectText === "string" && /pytest/i.test(pyprojectText)) return ["uv run pytest"];
+      const pyprojectText = read(pyprojectPath);
+      if (typeof pyprojectText !== "string" || !pyprojectText.trim()) continue;
+      const prefix = dir ? `cd ${dir} && ` : "";
+      if (/\[tool\.ruff\b|\bruff\b/i.test(pyprojectText)) {
+        const ruffCmd = `${prefix}uv run ruff check .`;
+        if (!found.includes(ruffCmd)) found.push(ruffCmd);
+      }
+      if (!hasPytest && /pytest/i.test(pyprojectText)) {
+        found.push(`${prefix}uv run pytest`);
+        hasPytest = true;
+      }
     } catch {}
   }
-  return [];
+  return found;
 }
 
 // Non-blocking repo readiness warnings reported by preflight().

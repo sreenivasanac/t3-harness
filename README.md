@@ -1,6 +1,6 @@
 # t3-harness
 
-A multi-model coding harness and software factory built on [T3 Code](https://github.com/pingdotgg/t3code) workflows (`v15`). One durable run takes a task from a short brief through exploration, clarifying questions, cross-model plan review, optional UI mockups, isolated git worktree builds, deterministic checks, cross-vendor code review, real-user QA, exact-commit merge, and deploy.
+A multi-model coding harness and software factory built on [T3 Code](https://github.com/pingdotgg/t3code) workflows (`v16`). One durable run takes a task from a short brief through exploration, clarifying questions, cross-model plan review, optional UI mockups, isolated git worktree builds, deterministic checks, cross-vendor code review, real-user QA, exact-commit merge, and deploy.
 
 It is for developers who run T3 Code across more than one provider (Claude, Antigravity/Gemini, Codex, Grok) and want each stage handled by a separate model and verified before code reaches `main`.
 
@@ -147,7 +147,7 @@ Each preset is a JSON file in [`harness/harnesses/`](harness/harnesses/) that se
 | `risk` | `antigravity` | `gemini-4-neon` | `thought_level: medium` | `auto` | PR body and 1-10 verdict |
 | `memory` | `claudeAgent` | `claude-opus-5-6` | `effort: medium` | `auto` | Writes `~/.agents/projects/<name>/` |
 
-Two extra profiles ship beside `default`: `quick` inherits `default` and switches `memory` to `claude-sonnet-5-5` (`effort: medium`); `v5` inherits `default` and swaps `plan` to `claude-fable-5-2` (`auto`) and `planReview`/`review`/`polish` to `codex` / `gpt-6.2-astra` (`reasoningEffort: high`, `auto`). A frozen `harness-v5` workflow ([`workflow/harness-bench-v5.ts`](workflow/harness-bench-v5.ts)) stays installed for before/after comparisons. Because model IDs match the author's T3 setup, open **Models** in the Console after installing and pick the models available on your machine.
+Three extra profiles ship beside `default`: `quick` inherits `default` and switches `memory` to `claude-sonnet-5-5` (`effort: medium`); `neon` runs every role on `gemini-4-neon` (low/medium/high, with `allowSameModelCheck: true` so checkers run in fresh read-only threads and worktrees on `gemini-4-neon`, while night-time `mergecheck` still requires an independent model); `v5` inherits `default` and swaps `plan` to `claude-fable-5-2` (`auto`) and `planReview`/`review`/`polish` to `codex` / `gpt-6.2-astra` (`reasoningEffort: high`, `auto`). A frozen `harness-v5` workflow ([`workflow/harness-bench-v5.ts`](workflow/harness-bench-v5.ts)) stays installed for before/after comparisons. Because model IDs match the author's T3 setup, open **Models** in the Console after installing and pick the models available on your machine.
 
 ## Safety guards and checks
 
@@ -157,7 +157,7 @@ Deterministic checks and merge rules live in [`workflow/lib/guards.mjs`](workflo
 |---|---|
 | Base-branch trust boundary | When `baseRef` resolves to a commit, `setup` reads `hotZones`, `checks`, and `.t3/services.yaml` from `baseRef` (via `git show`) rather than the working copy. Passing a trusted branch that resolves locally (such as `main` or `origin/main`) keeps a feature branch or stray local file from weakening checks or clearing hot-zone paths; omitting `baseRef` defaults to the checked-out branch, and an unresolved `baseRef` falls back to reading the working copy without a preflight error. |
 | Hot-zone risk floor | Built-in patterns match auth/session/oauth/jwt/rbac/crypto/webhooks, billing/payments/stripe/checkout/pricing, migrations/schemas, and `.github/workflows/`, `nginx`, `Dockerfile`, `docker-compose`, `wrangler.*`, `caddy`, `systemd`, `hooks/`, and secrets, plus repo-defined `hotZones` globs. A match before review forces `high` risk (adding a reachability/taint security checklist, `deep` QA, and a second parallel reviewer when `review` and `review2` resolve to different provider accounts). A hot-zone edit introduced later (during CodeRabbit, polish, or test fixes) raises effective risk and QA depth to `deep` without restarting review. |
-| Deterministic check receipts | Commands resolve in order: `.t3/harness.json` `checks`, `.t3/services.yaml` `checks`, `package.json` (`typecheck`, `lint`, `test`, ignoring watch scripts), then `uv run pytest` when `tests/` and a `pyproject.toml` mentioning `pytest` exist. A receipt counts only if the worktree stays clean (`git status --porcelain` empty) and `HEAD` does not move during the run. |
+| Deterministic check receipts | Commands resolve in order: `.t3/harness.json` `checks`, `.t3/services.yaml` `checks`, or auto-detection across root `package.json` (`typecheck`, `lint`, `test`, or non-watch/non-E2E `test:*` scripts when `test` is absent) plus root and `backend/` `pyproject.toml` with `tests/` (`uv run ruff check .` and non-duplicate `uv run pytest`). A receipt counts only if the worktree stays clean (`git status --porcelain` empty) and `HEAD` does not move during the run. |
 | Diff-growth guard | Stops the review-fix loop early when fixes add at least 200 lines and push the diff above 1.5x the initial build size (or reach 400 lines when the initial diff was 0). |
 | Read-only worktree guard | After `review`, `review2`, `polish`, `test`, `risk`, and `mergecheck`, dirty edits are stashed as `harness/readonly-edit-<step>` and `HEAD` drift is flagged in `notRun`. |
 | Exact-commit atomic merge | Verifies the live GitHub PR head SHA equals `verifiedSha` (or `mergeTargetSha` on an explicit override) and sends `-f sha=<expectedSha>` to GitHub's REST merge endpoint using the repo's allowed merge method (`merge`, `squash`, or `rebase`). Late pushes cannot bypass verification. |
@@ -290,10 +290,10 @@ The Console (`console/`, zero-dependency Node server and single-page HTML app on
 
 ## Status
 
-Verified on macOS with T3 Code `0.1.17` and Plannotator `0.29.53` (workflow `v15`):
+Verified on macOS with T3 Code `0.1.17` and Plannotator `0.29.53` (workflow `v16`):
 
 - `node --test workflow/lib/*.test.mjs console/test.mjs` passes all 55 tests covering `findings`, `guards`, `model-limits`, `owner-away`, `run-report`, and Console shared logic.
-- Full and `quick` workflow runs completed on demo and real projects, including Paper design mode, decision cards, plan revisions, cross-vendor review bugs caught, and browser QA bugs caught. The `v15` install smoke test loaded cleanly in T3 Code.
+- Full and `quick` workflow runs completed on demo and real projects, including Paper design mode, decision cards, plan revisions, cross-vendor review bugs caught, and browser QA bugs caught. The `v16` workflow changes (`neon` profile, `HARNESS_CONSOLE_URL`, monorepo check detection) are covered by unit tests and pending a fresh install smoke check.
 - Console screens checked in Chromium at 1440 px and 390 px, light and dark.
 
 Not checked: Windows and Linux; `auto-accept-edits` and `approval-required` permission modes across a full run.
@@ -306,7 +306,7 @@ Known limits:
 ## Layout
 
 ```text
-workflow/harness.ts             main T3 Code workflow (v15)
+workflow/harness.ts             main T3 Code workflow (v16)
 workflow/limit-watchdog.ts      5-minute quota watchdog and outbox delivery
 workflow/harness-bench-v5.ts    frozen v5 workflow for comparisons
 workflow/lib/guards.mjs         hot-zone risk floor, diff-growth guard, services.yaml, check detection, CodeRabbit parser (+ tests)
@@ -316,7 +316,7 @@ workflow/lib/findings.mjs       finding deduplication and PR comment severity pa
 workflow/lib/run-report.mjs     time and tokens per step (+ tests)
 workflow/lib/t3-cli.mjs         async t3 CLI wrappers
 harness/harnesses/              full.json, quick.json, bug.json, design-doc.json, setup.json
-harness/models/                 default.json, quick.json, v5.json
+harness/models/                 default.json, quick.json, neon.json, v5.json
 harness/prompts/                one Markdown prompt per step; common.md is prepended
 harness/v5/                     frozen v5 snapshot
 harness/fallbacks.json          stand-in models for usage limits
@@ -345,7 +345,7 @@ Installed paths:
 
 ## How it runs
 
-Nothing is deployed to a remote server. Workflows execute inside your local T3 Code server, and the Console binds to `127.0.0.1:4317` (`HARNESS_CONSOLE_PORT` changes the port; set it for the T3 Code server too, because question card links are generated there).
+Nothing is deployed to a remote server. Workflows execute inside your local T3 Code server, and the Console binds to `127.0.0.1:4317` (`HARNESS_CONSOLE_PORT` changes the port; set it for the T3 Code server too, because question card links are generated there. Set `HARNESS_CONSOLE_URL` on the T3 Code server to override the base link with a Tailscale HTTPS address for mobile).
 
 ## Data and privacy
 
