@@ -1499,7 +1499,7 @@ workflow(
         notRun.push(`access-gate: proceeded without ${accessRes.missingRequired.map((x) => x.name).join(", ")}`);
         break;
       }
-      accessRes = yield* step(`access-gate-recheck-${attempt}`, { returns: AccessCheckOut }, Effect.sync(() => checkAccessManifest(project, plan.value.accessManifest ?? [])));
+      accessRes = yield* step(`access-gate-recheck-${attempt}`, { returns: AccessCheckOut }, Effect.sync(() => checkAccessManifest(project, plan.value.accessManifest ?? [], { confirmedManual: true })));
     }
     if (accessRes.missingRequired.length > 0 && !proceedWithoutAccess) {
       return yield* stop(`access-gate: still missing ${accessRes.missingRequired.map((x) => x.name).join(", ")} after 3 checks`);

@@ -5,7 +5,7 @@
 // It only talks to this machine: the `t3` CLI, files under ~/.t3/harness and the project's .t3 folder, and
 // T3's own database (read-only, for the project list). Bound to 127.0.0.1 and guarded by a token cookie.
 import http from "node:http";
-import { execFile, execFileSync, spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync, chmodSync } from "node:fs";
 import { homedir } from "node:os";
@@ -56,13 +56,6 @@ function detectPublicBaseUrl() {
       if (text) return new URL(text).origin;
     }
   } catch {}
-  if (TAILSCALE_ON) {
-    try {
-      const raw = execFileSync("tailscale", ["status", "--json"], { encoding: "utf8", timeout: 4000 });
-      const dns = JSON.parse(raw)?.Self?.DNSName;
-      if (typeof dns === "string" && dns.trim()) return `https://${dns.trim().replace(/\.$/, "")}:${PORT}`;
-    } catch {}
-  }
   return null;
 }
 const PUBLIC_BASE = detectPublicBaseUrl();

@@ -130,6 +130,8 @@ if [ "${NO_TAILSCALE:-0}" != "1" ] && command -v tailscale >/dev/null 2>&1; then
       rm -f "$HARNESS_HOME/console-url"
       echo "note: tailscale serve failed for port $CONSOLE_PORT"
     fi
+  else
+    rm -f "$HARNESS_HOME/console-url"
   fi
 else
   rm -f "$HARNESS_HOME/console-url"

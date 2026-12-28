@@ -323,4 +323,48 @@ test("checkAccessManifest checks env, binary, allowlisted cli_auth and splits re
   assert.equal(JSON.stringify(res).includes("super-secret"), false);
   assert.equal(JSON.stringify(res).includes("abc123"), false);
   assert.equal(JSON.stringify(res).includes("re_secret_locker_val"), false);
+
+  // Manual service/console_oauth items without envVar require explicit owner confirmation;
+  // env files are read lazily and read errors do not abort the gate.
+  const manualPending = checkAccessManifest(
+    "/tmp/fake-proj",
+    [
+      { name: "OAuth setup", kind: "console_oauth", requiredFor: "build" },
+      { name: "Missing key", kind: "env", envVar: "NO_SUCH_KEY", requiredFor: "build" },
+    ],
+    {
+      env: {},
+      readText: () => { throw new Error("EACCES"); },
+    },
+  );
+  assert.deepEqual(manualPending.present, []);
+  assert.deepEqual(manualPending.missingRequired.map((x) => x.name), ["OAuth setup", "Missing key"]);
+
+  const manualDone = checkAccessManifest(
+    "/tmp/fake-proj",
+    [
+      { name: "OAuth setup", kind: "console_oauth", requiredFor: "build" },
+      { name: "Missing key", kind: "env", envVar: "NO_SUCH_KEY", requiredFor: "build" },
+    ],
+    {
+      env: {},
+      confirmedManual: true,
+      readText: () => { throw new Error("EACCES"); },
+    },
+  );
+  assert.deepEqual(manualDone.present.map((x) => x.name), ["OAuth setup"]);
+  assert.deepEqual(manualDone.missingRequired.map((x) => x.name), ["Missing key"]);
+
+  let readCount = 0;
+  const lazyRes = checkAccessManifest(
+    "/tmp/fake-proj",
+    [{ name: "FFmpeg", kind: "binary", binary: "ffmpeg", requiredFor: "build" }],
+    {
+      env: {},
+      hasBin: () => true,
+      readText: () => { readCount++; throw new Error("should not be read"); },
+    },
+  );
+  assert.equal(readCount, 0);
+  assert.equal(lazyRes.present.length, 1);
 });

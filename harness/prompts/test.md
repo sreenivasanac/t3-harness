@@ -18,7 +18,7 @@ Test branch `{{branch}}` the way its user will get it. You are in a fresh worktr
    Cloud devices (Limrun) are not used yet.
 3. Produce the proof each requirement in the Functional Verification Plan names, saved in `{{artifacts}}/test-{{round}}/` with a one-line caption per file in `captions.md`, and compare screens with the approved mockups:
    - Static UI: PNG screenshots at `1440x900` and `390x844`.
-   - Interactive, animated, audio/video, or `deep` main flow: record a short video (<=20 s), transcode to H.264 MP4 (`ffmpeg -i in.webm -c:v libx264 -preset fast -crf 22 -pix_fmt yuv420p -movflags +faststart {{artifacts}}/test-{{round}}/main-flow.mp4`), and generate a contact sheet (`ffmpeg -i main-flow.mp4 -vf "fps=1/3,scale=640:-1,tile=2x3" -frames:v 1 {{artifacts}}/test-{{round}}/main-flow-sheet.png`). Inspect the screenshots/contact sheet visually.
+   - Interactive, animated, audio/video, or `deep` main flow: record a short video (<=20 s), transcode to H.264 MP4 (`ffmpeg -i in.webm -c:v libx264 -preset fast -crf 22 -pix_fmt yuv420p -movflags +faststart {{artifacts}}/test-{{round}}/main-flow.mp4`), and generate a contact sheet (`ffmpeg -i {{artifacts}}/test-{{round}}/main-flow.mp4 -vf "fps=1/3,scale=640:-1,tile=2x3" -frames:v 1 {{artifacts}}/test-{{round}}/main-flow-sheet.png`). Inspect the screenshots/contact sheet visually.
 4. Test the "Must not break" check hard and report it on its own.
 5. Run the project's test suite.
 6. Code stays as it is: you report, the builder fixes. Paid checks the plan marked as paid are listed as not run.

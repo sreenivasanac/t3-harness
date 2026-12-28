@@ -376,7 +376,7 @@ const CLI_AUTH_CHECKS = {
   coderabbit: ["coderabbit", "auth", "status"],
   gcloud: ["gcloud", "auth", "list", "--filter=status:ACTIVE", "--format=value(account)"],
   modal: ["modal", "token", "info"],
-  wrangler: ["wrangler", "whoami"],
+  wrangler: ["wrangler", "whoami", "--json"],
   cf: ["cf", "whoami"],
 };
 
@@ -420,7 +420,12 @@ const lockerFileHasKey = (text, key) => {
 // Deterministic post-approval, pre-build access check. Never reads or returns secret values.
 export function checkAccessManifest(project, manifest = [], opts = {}) {
   const env = opts.env ?? process.env;
-  const readText = opts.readText ?? ((p) => (existsSync(p) ? readFileSync(p, "utf8") : ""));
+  const readText = opts.readText ?? ((p) => {
+    try { return existsSync(p) ? readFileSync(p, "utf8") : ""; } catch { return ""; }
+  });
+  const safeRead = (p) => {
+    try { return readText(p); } catch { return ""; }
+  };
   const hasBin = opts.hasBin ?? ((bin) => {
     try {
       execFileSync("/bin/zsh", ["-lc", 'command -v "$1" >/dev/null 2>&1', "zsh", bin], { timeout: 10_000, stdio: "ignore" });
@@ -435,10 +440,22 @@ export function checkAccessManifest(project, manifest = [], opts = {}) {
       return cli === "gcloud" ? Boolean(out.trim()) : true;
     } catch { return false; }
   });
-  const dotEnv = readText(join(project, ".env"));
-  const sharedEnv = readText(join(homedir(), ".agents", "secrets.env"));
-  const lockerText = readText(join(homedir(), ".locker", "keys.txt"));
-  const hasKey = (v) => Boolean(String(env[v] ?? "").trim()) || envFileHasKey(dotEnv, v) || envFileHasKey(sharedEnv, v) || lockerFileHasKey(lockerText, v);
+  let envFiles = null;
+  const loadEnvFiles = () => {
+    if (!envFiles) {
+      envFiles = {
+        dotEnv: safeRead(join(project, ".env")),
+        sharedEnv: safeRead(join(homedir(), ".agents", "secrets.env")),
+        lockerText: safeRead(join(homedir(), ".locker", "keys.txt")),
+      };
+    }
+    return envFiles;
+  };
+  const hasKey = (v) => {
+    if (Boolean(String(env[v] ?? "").trim())) return true;
+    const { dotEnv, sharedEnv, lockerText } = loadEnvFiles();
+    return envFileHasKey(dotEnv, v) || envFileHasKey(sharedEnv, v) || lockerFileHasKey(lockerText, v);
+  };
   const present = [];
   const missingRequired = [];
   const missingOptional = [];
@@ -458,7 +475,11 @@ export function checkAccessManifest(project, manifest = [], opts = {}) {
       ok = Object.hasOwn(CLI_AUTH_CHECKS, cli) && checkCli(cli);
     } else {
       const v = String(item.envVar ?? "").trim();
-      if (v && /^[A-Z_][A-Z0-9_]*$/.test(v)) ok = hasKey(v);
+      if (v) {
+        if (/^[A-Z_][A-Z0-9_]*$/.test(v)) ok = hasKey(v);
+      } else {
+        ok = Boolean(opts.confirmedManual);
+      }
     }
     const entry = {
       name: item.name.trim(),

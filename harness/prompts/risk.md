@@ -15,7 +15,7 @@ Security & cost review rules:
    - **Public-repo & infra exposure:** hardcoded secrets/keys/PII in code, fixtures, or PR body; services bound to `0.0.0.0` instead of `127.0.0.1`; wildcard CORS with credentials; trusting spoofable forwarded headers; unsafe `.github/workflows` triggers (`pull_request_target`, untrusted interpolation); new dependencies/install scripts.
    - **Regressions & destructive ops:** deleted validation/auth/security guards in the diff; webhook signature checks; migration idempotency and rollback safety.
    - **Cost & billing sanity:** runaway loops, frequent polling/heartbeats, or unbudgeted API/LLM calls.
-4. **Hard exclusions (do NOT report):** theoretical DoS/rate-limiting/ReDoS, test-only files, ordinary user-facing docs (not Markdown files that contain agent instructions or prompts such as `harness/prompts/*.md`, `SKILL.md`, or `AGENTS.md`), log spoofing, path-only SSRF, speculative races without a concrete trigger, or generic hardening lacking a concrete principal + trust-boundary violation + `file:line` exploit path (`>=80%` confidence).
+4. **Hard exclusions (do NOT report, except exposed secrets/credentials which are always reported in any file):** theoretical DoS/rate-limiting/ReDoS, test-only files, ordinary user-facing docs (not Markdown files that contain agent instructions or prompts such as `harness/prompts/*.md`, `SKILL.md`, or `AGENTS.md`), log spoofing, path-only SSRF, speculative races without a concrete trigger, or generic hardening lacking a concrete principal + trust-boundary violation + `file:line` exploit path (`>=80%` confidence).
 
 Write `{{artifacts}}/pr-description.md` with exactly these sections:
 
