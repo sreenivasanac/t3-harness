@@ -15,7 +15,10 @@ Return:
   - `why`: what in the plan depends on it, one line,
   - `area`: "product", "design" or "technical",
   - `multiSelect`: true when several options can apply together (for example "which platforms"), else false,
-  - `options`: 2 to 4 concrete options, each with a `label` (1 to 5 words), a one-line `description`, and `recommended` true on exactly one: your recommended answer.
+  - `visual` (optional): a self-contained HTML or SVG file under `{{artifacts}}/visuals/` showing a shared chart, comparison table, or flow diagram when it helps decide,
+  - `options`: 2 to 4 concrete options, each with a `label` (1 to 5 words), a one-line `description`, `recommended` true on exactly one: your recommended answer, and optional `link` (a self-contained HTML/SVG mockup under `{{artifacts}}/visuals/` for that option).
 - `assumptions`: the defaults you took instead of asking, one line each.
 
-Return an empty `questions` list when nothing is genuinely unclear. Do not write files.
+Whenever a question involves UI/layout direction, cost/latency/data comparisons, or architecture flows, write self-contained HTML or SVG visuals under `{{artifacts}}/visuals/` and attach them via `visual` or per-option `link` so Harness Console renders them over Tailscale. Never use declarative interactive answer widgets (`whatif` sliders, `rank`, `rate`, `budget`, `pairs`, 2D `point`), and never link `localhost` or `127.0.0.1`.
+
+Return an empty `questions` list when nothing is genuinely unclear. Do not edit project files (writing optional HTML/SVG visuals under `{{artifacts}}/visuals/` is allowed).

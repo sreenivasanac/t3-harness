@@ -276,6 +276,11 @@ function runFiles(artifacts) {
   for (const f of readdirSync(artifacts).sort()) {
     if (/^(plan-v\d+|notes-.+|pr-description|decided-for-you)\.md$/.test(f) || /^plancheck-v\d+\.json$/.test(f)) out.push({ label: f, path: join(artifacts, f) });
     else if (f === "design" && existsSync(join(artifacts, f, "index.html"))) out.push({ label: "mockups", path: join(artifacts, f, "index.html") });
+    else if (f === "visuals") {
+      for (const m of readdirSync(join(artifacts, f)).sort()) {
+        if (/\.(html|svg|png|jpe?g)$/i.test(m)) out.push({ label: `visuals/${m}`, path: join(artifacts, f, m) });
+      }
+    }
     else if (/^test-\d+$/.test(f)) {
       if (existsSync(join(artifacts, f, "report.md"))) out.push({ label: `${f} report`, path: join(artifacts, f, "report.md") });
       for (const m of readdirSync(join(artifacts, f)).sort()) {

@@ -7,7 +7,7 @@ import { join } from "node:path";
 import {
   diffGrowthExceeded,
   parseServicesYaml, formatServicesNote, detectChecks, readinessWarnings,
-  parseCodeRabbitOutput, formatMetricRow, checkAccessManifest,
+  parseCodeRabbitOutput, formatMetricRow, checkAccessManifest, resolveArtifactLink,
 } from "./guards.mjs";
 
 test("diffGrowthExceeded catches runaway fix rounds without penalizing small diffs", () => {
@@ -367,4 +367,21 @@ test("checkAccessManifest checks env, binary, allowlisted cli_auth and splits re
   );
   assert.equal(readCount, 0);
   assert.equal(lazyRes.present.length, 1);
+});
+
+test("resolveArtifactLink accepts run-local paths and non-loopback https URLs only", () => {
+  const base = "/tmp/run-123";
+  assert.equal(resolveArtifactLink(base, "visuals/chart.html"), "/tmp/run-123/visuals/chart.html");
+  assert.equal(resolveArtifactLink(base, "/tmp/run-123/design/a.svg"), "/tmp/run-123/design/a.svg");
+  assert.equal(resolveArtifactLink(base, "../outside.html"), null);
+  assert.equal(resolveArtifactLink(base, "/etc/passwd"), null);
+  assert.equal(resolveArtifactLink(base, "https://example.ts.net:4317/preview.html"), "https://example.ts.net:4317/preview.html");
+  assert.equal(resolveArtifactLink(base, "http://localhost:5173/demo"), null);
+  assert.equal(resolveArtifactLink(base, "http://127.0.0.1:4317/demo"), null);
+  assert.equal(resolveArtifactLink(base, "https://localhost:4317/demo"), null);
+  assert.equal(resolveArtifactLink(base, "http://[::1]:4317/demo"), null);
+  assert.equal(resolveArtifactLink(base, "javascript:alert(1)"), null);
+  assert.equal(resolveArtifactLink(base, "data:text/html,<script>1</script>"), null);
+  assert.equal(resolveArtifactLink(base, ""), null);
+  assert.equal(resolveArtifactLink(base, null), null);
 });
