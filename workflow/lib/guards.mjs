@@ -508,7 +508,7 @@ export function resolveArtifactLink(artifactsDir, raw) {
       if (u.protocol !== "https:") return null;
       const host = u.hostname.toLowerCase();
       if (host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]") return null;
-      return s;
+      return u.href;
     } catch {
       return null;
     }

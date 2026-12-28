@@ -376,6 +376,7 @@ test("resolveArtifactLink accepts run-local paths and non-loopback https URLs on
   assert.equal(resolveArtifactLink(base, "../outside.html"), null);
   assert.equal(resolveArtifactLink(base, "/etc/passwd"), null);
   assert.equal(resolveArtifactLink(base, "https://example.ts.net:4317/preview.html"), "https://example.ts.net:4317/preview.html");
+  assert.equal(resolveArtifactLink(base, "HTTPS://example.ts.net:4317/chart.svg"), "https://example.ts.net:4317/chart.svg");
   assert.equal(resolveArtifactLink(base, "http://localhost:5173/demo"), null);
   assert.equal(resolveArtifactLink(base, "http://127.0.0.1:4317/demo"), null);
   assert.equal(resolveArtifactLink(base, "https://localhost:4317/demo"), null);
