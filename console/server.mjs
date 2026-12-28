@@ -276,6 +276,11 @@ function runFiles(artifacts) {
   for (const f of readdirSync(artifacts).sort()) {
     if (/^(plan-v\d+|notes-.+|pr-description|decided-for-you)\.md$/.test(f) || /^plancheck-v\d+\.json$/.test(f)) out.push({ label: f, path: join(artifacts, f) });
     else if (f === "design" && existsSync(join(artifacts, f, "index.html"))) out.push({ label: "mockups", path: join(artifacts, f, "index.html") });
+    else if (f === "visuals") {
+      for (const m of readdirSync(join(artifacts, f)).sort()) {
+        if (/\.(html|svg|png|jpe?g)$/i.test(m)) out.push({ label: `visuals/${m}`, path: join(artifacts, f, m) });
+      }
+    }
     else if (/^test-\d+$/.test(f)) {
       if (existsSync(join(artifacts, f, "report.md"))) out.push({ label: `${f} report`, path: join(artifacts, f, "report.md") });
       for (const m of readdirSync(join(artifacts, f)).sort()) {
@@ -440,7 +445,7 @@ async function openReview(runId, name, key) {
 }
 
 // ---- HTTP ----
-const TYPES = { ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".mp4": "video/mp4", ".webm": "video/webm", ".m4a": "audio/mp4", ".md": "text/plain; charset=utf-8", ".json": "application/json; charset=utf-8", ".txt": "text/plain; charset=utf-8" };
+const TYPES = { ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif", ".mp4": "video/mp4", ".webm": "video/webm", ".m4a": "audio/mp4", ".md": "text/plain; charset=utf-8", ".json": "application/json; charset=utf-8", ".txt": "text/plain; charset=utf-8" };
 
 async function body(req) {
   let size = 0; const chunks = [];
@@ -583,7 +588,7 @@ async function serveFile(res, path, sandbox) {
   res.writeHead(200, {
     "content-type": type, "cache-control": "no-store", "x-content-type-options": "nosniff",
     // Run files (mockups) are agent-written HTML: sandboxed so they cannot reach the Console's API or cookie.
-    ...(sandbox ? { "content-security-policy": "sandbox allow-scripts; default-src 'self' 'unsafe-inline' data: blob:; media-src 'self' data: blob:" } : { "content-security-policy": "default-src 'self'; frame-src 'self' https://*.ts.net:* http://localhost:* http://127.0.0.1:*; img-src 'self' data:; media-src 'self' data: blob:" }),
+    ...(sandbox ? { "content-security-policy": "sandbox allow-scripts; default-src 'self' 'unsafe-inline' data: blob:; media-src 'self' data: blob:" } : { "content-security-policy": "default-src 'self'; frame-src 'self' https: http://localhost:* http://127.0.0.1:*; img-src 'self' data: https:; media-src 'self' data: blob:" }),
   });
   res.end(readFileSync(path));
 }

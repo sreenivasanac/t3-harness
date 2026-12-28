@@ -3,7 +3,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
-import { join, posix } from "node:path";
+import { isAbsolute, join, posix, relative, resolve } from "node:path";
 
 // Stops review-fix loops when fixes expand the diff substantially beyond the initial build.
 export function diffGrowthExceeded(baseLines, nowLines, { ratio = 1.5, minDelta = 200 } = {}) {
@@ -494,4 +494,29 @@ export function checkAccessManifest(project, manifest = [], opts = {}) {
     else missingRequired.push(entry);
   }
   return { present, missingRequired, missingOptional };
+}
+
+// Validates a clarify/decision/variant visual link: allows https:// non-loopback URLs
+// or filesystem paths strictly inside `artifactsDir`. Rejects http://, loopback, and traversal.
+export function resolveArtifactLink(artifactsDir, raw) {
+  if (typeof raw !== "string") return null;
+  const s = raw.trim();
+  if (!s) return null;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(s)) {
+    try {
+      const u = new URL(s);
+      if (u.protocol !== "https:") return null;
+      const host = u.hostname.toLowerCase();
+      if (host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]") return null;
+      return u.href;
+    } catch {
+      return null;
+    }
+  }
+  if (!artifactsDir || typeof artifactsDir !== "string") return null;
+  const base = resolve(artifactsDir);
+  const target = resolve(base, s);
+  const rel = relative(base, target);
+  if (!rel || rel.startsWith("..") || isAbsolute(rel)) return null;
+  return target;
 }

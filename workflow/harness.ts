@@ -1,4 +1,4 @@
-// Multi-model coding harness (v17):
+// Multi-model coding harness (v18):
 //   triage -> preflight -> explore -> clarify -> plan (proofs + access manifest) -> decisions -> plan check -> mockups/options -> approval
 //   -> access-gate (checks all keys/CLIs/binaries upfront) -> build (worktree) -> simplify -> deterministic checks
 //   -> cross-vendor review/fix loop (fresh fixer worktrees, max 2 rounds) -> out-of-scope fixes -> CodeRabbit -> UI polish
@@ -38,7 +38,7 @@ import { threadLimit, configureThread, notifyThread, workflowShow } from "./lib/
 import { addFindings, seriousComments, seriousInReviews } from "./lib/findings.mjs";
 import { runReport } from "./lib/run-report.mjs";
 import { readQuietHours, quietAt, decision, decisionsList } from "./lib/owner-away.mjs";
-import { diffGrowthExceeded, parseServicesYaml, formatServicesNote, detectChecks, readinessWarnings, parseCodeRabbitOutput, formatMetricRow, checkAccessManifest } from "./lib/guards.mjs";
+import { diffGrowthExceeded, parseServicesYaml, formatServicesNote, detectChecks, readinessWarnings, parseCodeRabbitOutput, formatMetricRow, checkAccessManifest, resolveArtifactLink } from "./lib/guards.mjs";
 
 const { workflow, step, agent, ask, sleep, stop, title, tags, subject, store, pullRequests, within } = T3;
 
@@ -654,13 +654,14 @@ const TriageOut = Schema.Struct({
   skip: Schema.Array(Schema.String),
   why: Schema.String,
 });
-const Option_ = Schema.Struct({ label: Schema.String, description: Schema.String, recommended: Schema.Boolean });
-const Decision = Schema.Struct({ question: Schema.String, why: Schema.String, options: Schema.Array(Option_) });
+const Option_ = Schema.Struct({ label: Schema.String, description: Schema.String, recommended: Schema.Boolean, link: Schema.optional(Schema.String) });
+const Decision = Schema.Struct({ question: Schema.String, why: Schema.String, visual: Schema.optional(Schema.String), options: Schema.Array(Option_) });
 const Question = Schema.Struct({
   question: Schema.String,
   why: Schema.String,
   area: Schema.Literals(["product", "design", "technical"]),
   multiSelect: Schema.Boolean,
+  visual: Schema.optional(Schema.String),
   options: Schema.Array(Option_),
 });
 // A question a step after planning may put to the owner when it hits a real unknown.
@@ -789,7 +790,7 @@ const LimitMark = Schema.Struct({ resetAt: Schema.String, seenAt: Schema.String 
 workflow(
   "harness",
   {
-    version: 17,
+    version: 18,
     payload: Schema.Struct({
       project: Schema.String,
       task: Schema.String,
@@ -1151,10 +1152,16 @@ workflow(
         const choices = q.options.map((o) => ({ value: o.label, description: `${o.recommended ? "Recommended. " : ""}${o.description}` }));
         if (q.multiSelect) choices.push({ value: "Several", description: "More than one applies: name them", requireReason: true });
         choices.push({ value: "Other", description: "Give your own answer", requireReason: true });
+        const normOptions = q.options.map((o) => {
+          const link = resolveArtifactLink(setup.artifacts, o.link);
+          const { link: _drop, ...rest } = o;
+          return link ? { ...rest, link } : rest;
+        });
+        const visual = resolveArtifactLink(setup.artifacts, q.visual);
         const { by, time, answer } = yield* askOwner(name, {
           kind,
           title: q.question.slice(0, 200),
-          data: { why: q.why, area: q.area ?? null, multiSelect: !!q.multiSelect, options: q.options, ...(q.extra ?? {}) },
+          data: { why: q.why, area: q.area ?? null, multiSelect: !!q.multiSelect, options: normOptions, ...(visual ? { visual } : {}), ...(q.extra ?? {}) },
           choices,
         }, { told });
         if (by) {

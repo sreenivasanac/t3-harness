@@ -82,12 +82,24 @@ function questionEl(q, refresh) {
     h("div", { class: "row actions" }, send), error);
 
   const extras = [];
-  // Mockup options side by side, each in a sandboxed frame.
+  const renderVisualFrame = (src, label, recommended) => {
+    const href = /^https:\/\//.test(src) ? src : fileUrl(src);
+    const isImage = /\.(png|jpe?g|webp|gif|svg)$/i.test(src.split(/[?#]/)[0]);
+    const media = isImage
+      ? h("img", { src: href, alt: label, class: "visual-img", loading: "lazy" })
+      : h("iframe", { src: href, title: label, sandbox: "allow-scripts", loading: "lazy" });
+    return h("figure", {},
+      h("figcaption", {}, label, recommended ? h("span", { class: "muted" }, "  recommended") : null, "  ", h("a", { class: "caption", href, target: "_blank", rel: "noopener" }, "open full size")),
+      media);
+  };
+  // Shared visual context and per-option HTML/SVG/PNG mockups on visual questions.
+  const isVisualKind = ["variant", "clarify", "decision"].includes(r.kind);
+  if (isVisualKind && d.visual) {
+    extras.push(h("div", { class: "frames single" }, renderVisualFrame(d.visual, "Visual context", false)));
+  }
   const linked = (d.options ?? []).filter((o) => o.link);
-  if (r.kind === "variant" && linked.length) {
-    extras.push(h("div", { class: "frames" }, linked.map((o) => h("figure", {},
-      h("figcaption", {}, o.label, o.recommended ? h("span", { class: "muted" }, "  recommended") : null, "  ", h("a", { class: "caption", href: fileUrl(o.link), target: "_blank", rel: "noopener" }, "open full size")),
-      h("iframe", { src: fileUrl(o.link), title: o.label, sandbox: "allow-scripts", loading: "lazy" })))));
+  if (isVisualKind && linked.length) {
+    extras.push(h("div", { class: "frames" }, linked.map((o) => renderVisualFrame(o.link, o.label, o.recommended))));
   }
   if (r.kind === "pr" && d.risk) {
     extras.push(
