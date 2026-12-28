@@ -5,27 +5,10 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  globToRegex, matchHotZones, effectiveRisk, diffGrowthExceeded,
+  diffGrowthExceeded,
   parseServicesYaml, formatServicesNote, detectChecks, readinessWarnings,
-  parseCodeRabbitOutput, formatMetricRow, HOT_ZONE_SECURITY_FOCUS,
+  parseCodeRabbitOutput, formatMetricRow, checkAccessManifest,
 } from "./guards.mjs";
-
-test("globToRegex and matchHotZones match default and extra globs", () => {
-  assert.ok(globToRegex("src/payments/**").test("src/payments/stripe/webhook.ts"));
-  assert.ok(!globToRegex("src/*.ts").test("src/nested/a.ts"));
-  assert.ok(globToRegex("config/?.json").test("config/a.json"));
-  const res = matchHotZones(["src/ui/button.tsx", "src/auth/login.ts", "migrations/001_init.sql", "infra/custom.tf"], ["infra/**/*.tf"]);
-  assert.equal(res.hit, true);
-  assert.deepEqual(res.matched, ["src/auth/login.ts", "migrations/001_init.sql", "infra/custom.tf"]);
-  assert.equal(matchHotZones(["src/ui/button.tsx", "README.md"]).hit, false);
-});
-
-test("effectiveRisk never downgrades and bumps on hot zones", () => {
-  assert.deepEqual(effectiveRisk("low", ["src/ui/header.tsx"]), { risk: "low", bumped: false, matched: [] });
-  assert.deepEqual(effectiveRisk("low", ["src/billing/checkout.ts"]), { risk: "high", bumped: true, matched: ["src/billing/checkout.ts"] });
-  assert.deepEqual(effectiveRisk("high", ["src/auth/jwt.ts"]), { risk: "high", bumped: false, matched: ["src/auth/jwt.ts"] });
-  assert.deepEqual(effectiveRisk("weird", ["README.md"]), { risk: "medium", bumped: false, matched: [] });
-});
 
 test("diffGrowthExceeded catches runaway fix rounds without penalizing small diffs", () => {
   assert.equal(diffGrowthExceeded(100, 220), false); // +120 < 200
@@ -293,9 +276,95 @@ test("parseCodeRabbitOutput distinguishes clean, findings, exit 2 and incomplete
   assert.equal(parseCodeRabbitOutput("not json", 0).completed, false);
 });
 
-test("formatMetricRow serializes valid JSON and HOT_ZONE_SECURITY_FOCUS covers key areas", () => {
+test("formatMetricRow serializes valid JSON", () => {
   const parsed = JSON.parse(formatMetricRow({ runId: "r1", merged: true, risk: "high" }));
   assert.equal(parsed.runId, "r1");
-  assert.match(HOT_ZONE_SECURITY_FOCUS, /EXTERNAL/);
-  assert.match(HOT_ZONE_SECURITY_FOCUS, /tenant|isolation/i);
+});
+
+test("checkAccessManifest checks env, binary, allowlisted cli_auth and splits required vs optional without leaking values", () => {
+  const res = checkAccessManifest(
+    "/tmp/fake-proj",
+    [
+      { name: "Present env", kind: "env", envVar: "GEMINI_API_KEY", requiredFor: "build" },
+      { name: "Dotenv key", kind: "env", envVar: "ELEVENLABS_API_KEY", requiredFor: "build" },
+      { name: "Locker key", kind: "env", envVar: "RESEND_API_KEY", requiredFor: "build" },
+      { name: "Missing required", kind: "env", envVar: "SARVAM_API_KEY", requiredFor: "build", whereToGet: "dashboard.sarvam.ai" },
+      { name: "Empty dotenv key", kind: "env", envVar: "EMPTY_KEY", requiredFor: "test" },
+      { name: "Empty dquote key", kind: "env", envVar: "EMPTY_DQUOTE", requiredFor: "test" },
+      { name: "Empty squote key", kind: "env", envVar: "EMPTY_SQUOTE", requiredFor: "test" },
+      { name: "Newline next key", kind: "env", envVar: "NEXTLINE_EMPTY", requiredFor: "test" },
+      { name: "Missing optional", kind: "env", envVar: "MODAL_TOKEN", requiredFor: "optional" },
+      { name: "FFmpeg", kind: "binary", binary: "ffmpeg", requiredFor: "build" },
+      { name: "Unsafe bin", kind: "binary", binary: "ffmpeg; rm -rf /", requiredFor: "build" },
+      { name: "GitHub CLI", kind: "cli_auth", cli: "gh", requiredFor: "deploy" },
+      { name: "Unknown CLI", kind: "cli_auth", cli: "evil", requiredFor: "optional" },
+    ],
+    {
+      env: { GEMINI_API_KEY: "super-secret-value-never-output" },
+      readText: (p) => {
+        if (p.endsWith("/.env")) return 'export ELEVENLABS_API_KEY=abc123\nEMPTY_KEY=\nEMPTY_DQUOTE=""\nEMPTY_SQUOTE=\'\'\nNEXTLINE_EMPTY=\nOTHER_KEY=realval\n';
+        if (p.endsWith("/.locker/keys.txt")) return "# Resend (RESEND_API_KEY)\nre_secret_locker_val\n";
+        return "";
+      },
+      hasBin: (b) => b === "ffmpeg",
+      checkCli: (c) => c === "gh",
+    },
+  );
+  assert.equal(res.present.length, 5);
+  assert.deepEqual(res.missingRequired.map((x) => x.name), [
+    "Missing required",
+    "Empty dotenv key",
+    "Empty dquote key",
+    "Empty squote key",
+    "Newline next key",
+    "Unsafe bin",
+  ]);
+  assert.deepEqual(res.missingOptional.map((x) => x.name), ["Missing optional", "Unknown CLI"]);
+  assert.equal(JSON.stringify(res).includes("super-secret"), false);
+  assert.equal(JSON.stringify(res).includes("abc123"), false);
+  assert.equal(JSON.stringify(res).includes("re_secret_locker_val"), false);
+
+  // Manual service/console_oauth items without envVar require explicit owner confirmation;
+  // env files are read lazily and read errors do not abort the gate.
+  const manualPending = checkAccessManifest(
+    "/tmp/fake-proj",
+    [
+      { name: "OAuth setup", kind: "console_oauth", requiredFor: "build" },
+      { name: "Missing key", kind: "env", envVar: "NO_SUCH_KEY", requiredFor: "build" },
+    ],
+    {
+      env: {},
+      readText: () => { throw new Error("EACCES"); },
+    },
+  );
+  assert.deepEqual(manualPending.present, []);
+  assert.deepEqual(manualPending.missingRequired.map((x) => x.name), ["OAuth setup", "Missing key"]);
+
+  const manualDone = checkAccessManifest(
+    "/tmp/fake-proj",
+    [
+      { name: "OAuth setup", kind: "console_oauth", requiredFor: "build" },
+      { name: "Missing key", kind: "env", envVar: "NO_SUCH_KEY", requiredFor: "build" },
+    ],
+    {
+      env: {},
+      confirmedManual: true,
+      readText: () => { throw new Error("EACCES"); },
+    },
+  );
+  assert.deepEqual(manualDone.present.map((x) => x.name), ["OAuth setup"]);
+  assert.deepEqual(manualDone.missingRequired.map((x) => x.name), ["Missing key"]);
+
+  let readCount = 0;
+  const lazyRes = checkAccessManifest(
+    "/tmp/fake-proj",
+    [{ name: "FFmpeg", kind: "binary", binary: "ffmpeg", requiredFor: "build" }],
+    {
+      env: {},
+      hasBin: () => true,
+      readText: () => { readCount++; throw new Error("should not be read"); },
+    },
+  );
+  assert.equal(readCount, 0);
+  assert.equal(lazyRes.present.length, 1);
 });

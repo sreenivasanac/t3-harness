@@ -9,14 +9,14 @@ The workflow is `~/.t3/workflows/harness.ts` (source and installer: the `t3-harn
 
 | What | Where |
 |---|---|
-| Model, effort and permission mode per step (a model profile) | `~/.t3/harness/models/<name>.json` (`default`, `quick`, `neon`, `v5`; `"inherits"` reuses another, roles merge per role; `"allowSameModelCheck": true` keeps checkers on the same model in fresh read-only worktrees) |
+| Model, effort and permission mode per step (a model profile) | `~/.t3/harness/models/<name>.json` (`default`, `quick`, `neon`; `"inherits"` reuses another, roles merge per role; `"allowSameModelCheck": true` keeps checkers on the same model in fresh read-only worktrees) |
 | Model profile, stages on/off, loop limits | `~/.t3/harness/harnesses/<name>.json` (`full`, `quick`; `"models": "<profile>"`; `"inherits"` reuses another) |
 | Prompt per step (`{{placeholders}}`; `common.md` goes first) | `~/.t3/harness/prompts/<step>.md` |
-| Per project: harness and profile choice, and overrides | `<project>/.t3/harness.json`, e.g. `{ "harness": "quick", "models": "v5", "roles": { "review": { "instanceId": "codex", "model": "gpt-6.2-sol", "options": [{ "id": "reasoningEffort", "value": "high" }] } } }` |
+| Per project: harness and profile choice, and overrides | `<project>/.t3/harness.json`, e.g. `{ "harness": "quick", "models": "neon", "roles": { "review": { "instanceId": "cursor", "model": "gpt-6.3-astra", "options": [{ "id": "reasoning", "value": "high" }] } } }` |
 | Per-project prompt | `<project>/.t3/harness/prompts/<step>.md` |
 | Run files (plans, mockups, findings, screenshots, test reports) | `<project>/.t3/harness/runs/<run id>/` (kept out of git through `.git/info/exclude`) |
 
-Model ids and option ids come from the provider instances in T3 (`claudeAgent`: `effort`; `codex`: `reasoningEffort`; `antigravity`: `thought_level`; `grok`). The cached lists are in `~/.t3/caches/<instance>.json`.
+Model ids and option ids come from the provider instances in T3 (`claudeAgent`: `effort`; `codex`: `reasoningEffort`; `antigravity`: `thought_level`; `cursor`: `reasoning` for GPT models, `reasoning_effort` for others). The cached lists are in `~/.t3/caches/<instance>.json`.
 
 ## Start a run
 
@@ -43,8 +43,10 @@ Optional input: `"harness": "quick"` (else the project's `.t3/harness.json`, els
 
 ## Stages added in version 5
 
-- `stages.planCheck`: a second model (`roles.planReview`, else the review role) checks each plan version before the owner sees it.
-- `stages.memory`: a last step updates `<project>/.t3/harness/memory/` (`knowledge.md`, `testing.md`, `preferences.md`); every step reads that folder first.
+- `stages.planCheck`: for medium/high-risk plans (low-risk plans skip it), a second model (`roles.planReview`, else the review role) checks the plan before the owner sees it (blocking/major findings only).
+- `access-gate`: after plan approval and before `build`, checks `accessManifest` keys/CLIs/binaries in one upfront batch (never auto-skipped during night hours; deposits go to `~/.locker/keys.txt` or Tailscale webhook `:4319/deposit`).
+- `risk`: combined Security & Risk review (OWASP 2025, Hetzner/public-repo exposure, cost sanity, hard exclusions for noise).
+- `stages.memory`: a last step updates `~/.agents/projects/<name>/` (`knowledge.md`, `testing.md`, `preferences.md`); every step reads that folder first.
 - `"autopilot": true` in a harness file, or in a run's input, answers every question except `deploy-first` (which only the night answers) with the recommended option and approves the plan unasked. The run's result lists what was auto-answered.
 - The PR question shows a risk score; the description the risk step wrote is `pr-description.md` in the run folder. Findings saved for later are in `<project>/.t3/harness/follow-ups.json`.
 
@@ -75,7 +77,7 @@ A step's model in the profile is the first choice. When a model hits a usage lim
 
 ## Harness Console
 
-`t3-harness-console` starts a local page at `http://127.0.0.1:4317` (set `HARNESS_CONSOLE_URL` on the T3 server to expose a Tailscale mobile URL on question cards) and prints a link carrying its access token (open it once; a cookie keeps the session). The person uses it to answer questions with real multi-select, compare mockup options side by side, start runs (optionally with another model profile), see a harness's steps in order with each step's model and prompt (Workflow), and edit harnesses, model profiles (Models) and prompts. On macOS `install.sh` runs it as a login service; then `t3-harness-console` only prints the link. On a plan approval, **Review with inline comments** opens the plan and mockups in Plannotator; approving or sending feedback there answers the question (Approve, or Revise with the notes, which are also saved as `notes-<question>.md` in the run folder). The Console writes the same files listed above, so editing them by hand and using the Console are interchangeable.
+`t3-harness-console` prints a Tailscale HTTPS link (falling back to `http://127.0.0.1:4317` when Tailscale is unavailable) carrying its access token (open it once; a cookie keeps the session). The person uses it to answer questions with real multi-select, compare mockup options side by side, watch `.mp4`/`.m4a`/`.png` QA proofs, start runs (optionally with another model profile), see a harness's steps in order with each step's model and prompt (Workflow), and edit harnesses, model profiles (Models) and prompts. On macOS `install.sh` exposes port `4317` via `tailscale serve` and runs it as a login service; then `t3-harness-console` only prints the link. On a plan approval, **Review with inline comments** opens the plan and mockups in Plannotator over `--tailscale`; approving or sending feedback there answers the question (Approve, or Revise with the notes, which are also saved as `notes-<question>.md` in the run folder). The Console writes the same files listed above, so editing them by hand and using the Console are interchangeable.
 
 ## Changing harness.ts itself
 

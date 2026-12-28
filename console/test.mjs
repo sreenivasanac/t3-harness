@@ -8,13 +8,13 @@ const read = (rel) => JSON.parse(readFileSync(new URL(rel, import.meta.url)));
 const full = read("../harness/harnesses/full.json");
 const quick = read("../harness/harnesses/quick.json");
 const bug = read("../harness/harnesses/bug.json");
-const profiles = Object.fromEntries(["default", "quick", "neon", "v5"].map((n) => [n, read(`../harness/models/${n}.json`)]));
+const profiles = Object.fromEntries(["default", "quick", "neon"].map((n) => [n, read(`../harness/models/${n}.json`)]));
 // Same as the server's loadChain: follow "inherits" up to the root.
 const effectiveProfile = (n) => (profiles[n].inherits ? mergeChain(effectiveProfile(profiles[n].inherits), profiles[n]) : profiles[n]);
 
 test("diff is the inverse of merge", () => {
   const edited = structuredClone(full);
-  edited.models = "v5";
+  edited.models = "neon";
   edited.stages.design = false;
   edited.limits.testRounds = 1;
   const d = diff(full, edited);
@@ -79,13 +79,13 @@ test("shipped model profiles are valid after inherits, a broken one is not", () 
 
 test("a profile saved as its diff from the parent merges back to what was edited", () => {
   const parent = effectiveProfile("default");
-  const edited = structuredClone(effectiveProfile("v5"));
+  const edited = structuredClone(effectiveProfile("neon"));
   edited.roles.test = { instanceId: "claudeAgent", model: "claude-opus-5-5", options: [{ id: "effort", value: "high" }] };
   edited.roles.review.options = []; // dropping an option must survive the round trip
   edited.runtimeModes.test = "auto";
   const own = diff(parent, edited);
-  assert.ok(!("plan" in own.roles) || own.roles.plan.model === "claude-fable-5-2");
-  assert.ok(!("build" in own.roles), "unchanged roles are not written");
+  assert.ok(!("triage" in own.roles) || own.roles.triage.model === "gemini-4-neon");
+  assert.ok(!("design" in own.roles) || own.roles.design.model === "gemini-4-neon");
   assert.deepEqual(own.runtimeModes.test, "auto");
   assert.deepEqual(mergeChain(parent, own), edited);
   assert.deepEqual(diff(parent, parent), {});
@@ -182,6 +182,8 @@ test("step names map to the roles the workflow used", () => {
 test("effort comes from the role's options", () => {
   assert.equal(effortOf({ options: [{ id: "effort", value: "high" }] }), "high");
   assert.equal(effortOf({ options: [{ id: "fastMode", value: "on" }, { id: "reasoningEffort", value: "xhigh" }] }), "xhigh");
+  assert.equal(effortOf({ options: [{ id: "reasoning", value: "high" }] }), "high");
+  assert.equal(effortOf({ options: [{ id: "thought_level", value: "medium" }] }), "medium");
   assert.equal(effortOf({ options: [] }), null);
   assert.equal(effortOf({}), null);
   assert.equal(effortOf(null), null);

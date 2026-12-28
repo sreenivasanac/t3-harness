@@ -1,7 +1,9 @@
-// Multi-model coding harness (v16), modelled on the Vorflux flow:
-//   triage (picks the preset) -> preflight -> explore -> clarifying questions -> plan -> decisions -> plan check -> mockups or options -> approval
-//   -> build (worktree) -> hot-zone risk floor -> simplify -> deterministic checks -> cross-vendor review/fix loop -> out-of-scope fixes -> CodeRabbit -> UI polish
-//   -> test/fix loop (fast or deep QA) -> CodeRabbit Verify -> parallel risk + project memory -> PR -> exact-commit merge -> deploy
+// Multi-model coding harness (v17):
+//   triage -> preflight -> explore -> clarify -> plan (proofs + access manifest) -> decisions -> plan check -> mockups/options -> approval
+//   -> access-gate (checks all keys/CLIs/binaries upfront) -> build (worktree) -> simplify -> deterministic checks
+//   -> cross-vendor review/fix loop (fresh fixer worktrees, max 2 rounds) -> out-of-scope fixes -> CodeRabbit -> UI polish
+//   -> test/fix loop (visual/video/audio proofs) -> CodeRabbit Verify (opt-in) -> parallel security+risk & project memory
+//   -> PR -> exact-commit merge -> deploy
 // Every code-changing step comes before the test loop, so the commit that was tested is the one that ships. The one
 // exception: serious CodeRabbit comments on the pull request are fixed and checked again before the merge.
 //
@@ -26,7 +28,7 @@
 // to a second model at night (mergecheck.md), which leans towards merging.
 // Every answer taken this way is listed with the options not taken: decidedForYou in the run's result,
 // decided-for-you.md in the run folder, and the message to notifyThread when the run ends.
-import { readFileSync, writeFileSync, existsSync, mkdirSync, appendFileSync, readdirSync, copyFileSync, openSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, appendFileSync, readdirSync, copyFileSync, openSync, closeSync } from "node:fs";
 import { execFileSync, execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { homedir } from "node:os";
@@ -36,7 +38,7 @@ import { threadLimit, configureThread, notifyThread, workflowShow } from "./lib/
 import { addFindings, seriousComments, seriousInReviews } from "./lib/findings.mjs";
 import { runReport } from "./lib/run-report.mjs";
 import { readQuietHours, quietAt, decision, decisionsList } from "./lib/owner-away.mjs";
-import { effectiveRisk, diffGrowthExceeded, parseServicesYaml, formatServicesNote, detectChecks, readinessWarnings, parseCodeRabbitOutput, formatMetricRow, HOT_ZONE_SECURITY_FOCUS } from "./lib/guards.mjs";
+import { diffGrowthExceeded, parseServicesYaml, formatServicesNote, detectChecks, readinessWarnings, parseCodeRabbitOutput, formatMetricRow, checkAccessManifest } from "./lib/guards.mjs";
 
 const { workflow, step, agent, ask, sleep, stop, title, tags, subject, store, pullRequests, within } = T3;
 
@@ -48,10 +50,18 @@ const AGENTS_HOME = join(homedir(), ".agents");
 const SHARED_MEMORY = join(AGENTS_HOME, "memory");
 // Per-project answers the harness must not ask twice (Verify set up or not, where it deploys).
 const SETTINGS_FILE = "settings.json";
-// Shown as a link on every question card. The Harness Console (`t3-harness-console`) answers the same
-// questions with checkboxes, side-by-side mockups and inline plan review.
+// Shown as a link on every question card. Prefers HARNESS_CONSOLE_URL or ~/.t3/harness/console-url
+// (written only after `tailscale serve` succeeds), else loopback.
 const CONSOLE_URL = (() => {
-  const raw = (globalThis.process?.env?.HARNESS_CONSOLE_URL ?? `http://127.0.0.1:${globalThis.process?.env?.HARNESS_CONSOLE_PORT ?? 4317}`).trim();
+  const port = Number(globalThis.process?.env?.HARNESS_CONSOLE_PORT ?? 4317);
+  let raw = (globalThis.process?.env?.HARNESS_CONSOLE_URL ?? "").trim();
+  if (!raw) {
+    const urlFile = join(HARNESS_HOME, "console-url");
+    if (existsSync(urlFile)) {
+      try { raw = readFileSync(urlFile, "utf8").trim(); } catch {}
+    }
+  }
+  if (!raw) raw = `http://127.0.0.1:${port}`;
   try {
     const u = new URL(raw);
     if (!u.hash) u.hash = "#inbox";
@@ -59,6 +69,15 @@ const CONSOLE_URL = (() => {
   } catch {
     return raw.includes("#") ? raw : `${raw.replace(/\/+$/, "")}/#inbox`;
   }
+})();
+const LOCKER_WEBHOOK_URL = (() => {
+  const fromEnv = (globalThis.process?.env?.HARNESS_LOCKER_WEBHOOK_URL ?? "").trim();
+  if (fromEnv) return fromEnv;
+  const f = join(HARNESS_HOME, "locker-url");
+  if (existsSync(f)) {
+    try { return readFileSync(f, "utf8").trim() || null; } catch {}
+  }
+  return null;
 })();
 const CONSOLE_LINK = [{ label: "Open in Harness Console", url: CONSOLE_URL }];
 const PROMPTS = ["common", "triage", "explore", "clarify", "plan", "plancheck", "design", "build", "review", "fix", "simplify", "polish", "test", "verify", "coderabbit", "risk", "pr", "mergecheck", "deploy", "learn"];
@@ -123,7 +142,7 @@ const LEAVE_OPEN = "Leave the PR open";
 const MERGE_ANYWAY = "Merge anyway";
 // Added to the fix brief once the branch has a pull request.
 const PUSH_FIXES =
-  "\n\nIf you changed code, review the new commits with `cr-review` (as in the CodeRabbit step) and push the pull request's branch. Merging is a later step. " +
+  "\n\nCommit any code changes on HEAD in your worktree and return `worktree` (`git rev-parse --show-toplevel`). Do not push yourself unless asked; the harness fast-forwards the PR branch and pushes it after verifying your commits. " +
   "Also return `blockers`: how many of these comments are right and still unfixed (one you judged wrong is not a blocker; say why in the summary).";
 // Added to the choices for a setup problem (a missing key, a service that is down): carry on, nothing to build.
 const SETUP_SKIP = "Carry on without it";
@@ -356,12 +375,11 @@ function setupRun(payload, runId, routed) {
   });
   const notes = readdirSync(memory).filter((f) => f.endsWith(".md")).sort()
     .map((f) => `### ${f}\n${readFileSync(join(memory, f), "utf8")}`).join("\n\n").slice(0, TRIAGE_NOTES_MAX);
-  // Read hot-zone globs, explicit checks, and optional services.yaml from baseRef only (when baseRef exists)
+  // Read explicit checks and optional services.yaml from baseRef only (when baseRef exists)
   // so a branch or stray working-copy file cannot weaken or disable base checks.
   const baseLocalText = readFromBase(project, baseRef, ".t3/harness.json");
   let baseLocal = {};
   if (baseLocalText) { try { baseLocal = JSON.parse(baseLocalText); } catch {} }
-  const baseHotZones = Array.isArray(baseLocal.hotZones) ? baseLocal.hotZones.filter((g) => typeof g === "string") : [];
   const baseChecks = Array.isArray(baseLocal.checks) ? baseLocal.checks : undefined;
   const servicesText = readFromBase(project, baseRef, ".t3/services.yaml");
   const services = servicesText ? parseServicesYaml(servicesText) : null;
@@ -376,7 +394,7 @@ function setupRun(payload, runId, routed) {
     project, name, artifacts, memory, sharedMemory: SHARED_MEMORY, date: new Date().toISOString().slice(0, 10), baseRef, harness,
     config: JSON.stringify(config), settings: JSON.stringify(readJson(join(memory, SETTINGS_FILE))), prompts,
     presets, notes, chosen: !!(routed ?? payload.harness ?? local.harness),
-    checks, baseHotZones, servicesNote,
+    checks, servicesNote,
   };
 }
 
@@ -448,22 +466,66 @@ function saveSetting(memory, key, value) {
   return { saved: 1, file };
 }
 
-// Opens the plan (and mockups) in Plannotator for inline comments, without waiting: its verdict is written to
-// `out`, and the approval step reads it. Returns false when Plannotator is not installed.
-function openPlannotator(files, out, label) {
+// Opens the plan (and mockups) in Plannotator for inline comments (Tailscale HTTPS first, loopback fallback),
+// waits briefly for its session URL, and leaves it detached. Verdict lands in `out` (--result-file).
+async function openPlannotator(files, out, label) {
   let bin = "";
-  try { bin = sh("command -v plannotator"); } catch { return false; }
-  const fd = openSync(out, "w");
-  const child = spawn(bin, ["annotate", ...files, "--gate", "--json", "--title", label], { detached: true, stdio: ["ignore", fd, "ignore"] });
-  // ponytail: a failed start is only swallowed (no crash); the card then offers Plannotator that never opened.
-  child.on("error", () => {});
-  child.unref();
-  return true;
+  try { bin = sh("command -v plannotator"); } catch { return { opened: false, url: null }; }
+  const logPath = `${out}.log`;
+  const trySpawn = (withTailscale) =>
+    new Promise((resolveStart) => {
+      const fd = openSync(logPath, "w");
+      const args = ["annotate", ...files, "--gate", "--json", ...(withTailscale ? ["--tailscale"] : []), "--result-file", out, "--title", label];
+      let child;
+      try {
+        child = spawn(bin, args, { detached: true, env: { ...process.env, PLANNOTATOR_BROWSER: "none" }, stdio: ["ignore", fd, fd] });
+      } finally {
+        // The child inherits its own descriptor; close the parent's copy immediately.
+        closeSync(fd);
+      }
+      let done = false;
+      let exitedEarly = false;
+      const finish = (res) => { if (!done) { done = true; clearInterval(poll); clearTimeout(timer); child.unref(); resolveStart(res); } };
+      child.on("error", () => finish({ opened: false, url: null, retry: false }));
+      child.on("exit", (code) => { if (!done) { exitedEarly = true; finish({ opened: false, url: null, retry: withTailscale && code !== 0 }); } });
+      const poll = setInterval(() => {
+        if (!existsSync(logPath)) return;
+        const text = readFileSync(logPath, "utf8");
+        const tsUrl = [...text.matchAll(/(https:\/\/[^\s]+ts\.net(?::\d+)?\S*)/gi)].map((m) => m[1])[0];
+        const readyUrl = [...text.matchAll(/session ready:\s*(https?:\/\/\S+)/gi)].map((m) => m[1])[0];
+        const url = tsUrl ?? readyUrl ?? null;
+        if (url) finish({ opened: true, url, retry: false });
+      }, 250);
+      const timer = setTimeout(() => finish({ opened: !exitedEarly, url: null, retry: false }), 8000);
+    });
+  const first = await trySpawn(globalThis.process?.env?.HARNESS_TAILSCALE !== "0");
+  if (first.retry) {
+    const second = await trySpawn(false);
+    return { opened: second.opened, url: second.url };
+  }
+  return { opened: first.opened, url: first.url };
 }
-// Plannotator's verdict (the last JSON line with a `decision`), or null while the review is still open.
+// Fast-forwards the build branch worktree to a fresh fixer worktree's HEAD when the fixer made new commits.
+function ffBranchFromWorktree(mainWt, branch, beforeSha, fixerWt, push = false) {
+  if (!fixerWt || !existsSync(fixerWt)) return { changed: false, sha: beforeSha };
+  let fixerSha = "";
+  try { fixerSha = git(fixerWt, ["rev-parse", "HEAD"]); } catch { return { changed: false, sha: beforeSha }; }
+  if (!fixerSha || fixerSha === beforeSha) return { changed: false, sha: beforeSha };
+  try { git(mainWt, ["merge-base", "--is-ancestor", beforeSha, fixerSha]); } catch { return { changed: false, sha: beforeSha }; }
+  git(mainWt, ["merge", "--ff-only", fixerSha]);
+  if (push) git(mainWt, ["push", "origin", branch]);
+  return { changed: true, sha: fixerSha };
+}
+// Plannotator's verdict (result file JSON or last JSONL line with `decision`), or null while still open.
 function readPlannotator(out) {
   if (!existsSync(out)) return null;
-  for (const line of readFileSync(out, "utf8").trim().split("\n").reverse()) {
+  const raw = readFileSync(out, "utf8").trim();
+  if (!raw) return null;
+  try {
+    const single = JSON.parse(raw);
+    if (single && typeof single.decision === "string") return { decision: single.decision, feedback: String(single.feedback ?? "") };
+  } catch {}
+  for (const line of raw.split("\n").reverse()) {
     try { const v = JSON.parse(line); if (v && typeof v.decision === "string") return { decision: v.decision, feedback: String(v.feedback ?? "") }; } catch {}
   }
   return null;
@@ -542,7 +604,6 @@ const Setup = Schema.Struct({
   // True when the run, the project file or triage named the harness: triage then does not run (again).
   chosen: Schema.Boolean,
   checks: Schema.Array(Schema.String),
-  baseHotZones: Schema.Array(Schema.String),
   servicesNote: Schema.String,
 });
 const Preflight = Schema.Struct({
@@ -552,12 +613,32 @@ const Preflight = Schema.Struct({
 });
 const CheckResult = Schema.Struct({ command: Schema.String, exitCode: Schema.Number, output: Schema.String });
 const ChecksOut = Schema.Struct({ ok: Schema.Boolean, results: Schema.Array(CheckResult), sha: Schema.NullOr(Schema.String) });
-const HotZonesOut = Schema.Struct({
-  risk: Schema.Literals(["low", "medium", "high"]),
-  bumped: Schema.Boolean,
-  matched: Schema.Array(Schema.String),
-  diffLines: Schema.Number,
+const AccessItem = Schema.Struct({
+  name: Schema.String,
+  kind: Schema.Literals(["env", "cli_auth", "binary", "service", "console_oauth"]),
+  envVar: Schema.optional(Schema.NullOr(Schema.String)),
+  binary: Schema.optional(Schema.NullOr(Schema.String)),
+  cli: Schema.optional(Schema.NullOr(Schema.String)),
+  whereToGet: Schema.optional(Schema.NullOr(Schema.String)),
+  provisioner: Schema.optional(Schema.Literals(["auto_api", "auto_cli", "user_locker", "grok_bot_browser"])),
+  requiredFor: Schema.optional(Schema.Literals(["build", "test", "deploy", "optional"])),
 });
+const AccessEntryOut = Schema.Struct({
+  name: Schema.String,
+  kind: Schema.String,
+  envVar: Schema.NullOr(Schema.String),
+  whereToGet: Schema.NullOr(Schema.String),
+  requiredFor: Schema.String,
+  provisioner: Schema.String,
+});
+const AccessCheckOut = Schema.Struct({
+  present: Schema.Array(AccessEntryOut),
+  missingRequired: Schema.Array(AccessEntryOut),
+  missingOptional: Schema.Array(AccessEntryOut),
+});
+const PlannotatorOpenOut = Schema.Struct({ opened: Schema.Boolean, url: Schema.NullOr(Schema.String) });
+const FixOut = Schema.Struct({ summary: Schema.String, worktree: Schema.String });
+const FfOut = Schema.Struct({ changed: Schema.Boolean, sha: Schema.String });
 const GuardOut = Schema.Struct({ clean: Schema.Boolean, detail: Schema.String });
 const CodeRabbitCliOut = Schema.Struct({
   rawPath: Schema.String,
@@ -597,6 +678,7 @@ const PlanOut = Schema.Struct({
   platform: Schema.optional(Platform),
   // Sets the review: low = one round, high = two reviewers from different vendors every round.
   risk: Schema.optional(Schema.Literals(["low", "medium", "high"])),
+  accessManifest: Schema.optional(Schema.Array(AccessItem)),
   decisions: Schema.Array(Decision),
 });
 const DesignOut = Schema.Struct({
@@ -680,7 +762,7 @@ const Risk = Schema.Struct({
 const RiskOut = Schema.Struct({ descriptionPath: Schema.String, risk: Risk, worktree: Schema.optional(Schema.NullOr(Schema.String)) });
 const SaveOut = Schema.Struct({ saved: Schema.Number, file: Schema.String });
 const Summary = Schema.Struct({ summary: Schema.String });
-const CodeRabbitOut = Schema.Struct({ summary: Schema.String, blockers: Schema.Number });
+const CodeRabbitOut = Schema.Struct({ summary: Schema.String, blockers: Schema.Number, worktree: Schema.optional(Schema.NullOr(Schema.String)) });
 const LearnOut = Schema.Struct({ summary: Schema.String, suggestedChecks: Schema.Array(Schema.String) });
 // The second opinion on a merge the harness has doubts about, taken at night.
 const MergeCheckOut = Schema.Struct({
@@ -707,7 +789,7 @@ const LimitMark = Schema.Struct({ resetAt: Schema.String, seenAt: Schema.String 
 workflow(
   "harness",
   {
-    version: 16,
+    version: 17,
     payload: Schema.Struct({
       project: Schema.String,
       task: Schema.String,
@@ -748,6 +830,7 @@ workflow(
       decision: "Plan decision",
       variant: "Mockup option",
       approval: "Approve plan and mockups",
+      access: "Missing API keys or access",
       later: "Question during the build",
       test: "Tester's question",
       scope: "Out-of-scope finding",
@@ -1046,7 +1129,7 @@ workflow(
     // that is None when someone closed the card unanswered. An open card gives up when the night starts, and the loop
     // then sees the night. A Mac that slept through the night gives up in the morning instead, and asks again.
     // `about` is added to the message for the notify thread.
-    const askOwner = (name, card, { told = false, about = "" } = {}) =>
+    const askOwner = (name, card, { told = false, about = "", extraLinks = [] } = {}) =>
       Effect.gen(function* () {
         for (let i = 1; ; i++) {
           const key = i === 1 ? name : `${name}~${i}`;
@@ -1054,7 +1137,7 @@ workflow(
           if (mode.by) return { by: mode.by, time: mode.time };
           const minutes = mode.openMinutes;
           if (!told || i > 1) yield* tellAsk(key, `"${card.title}"${about}.${minutes ? " Unanswered when the night hours start, it takes its recommended option." : ""}`);
-          const answer = yield* ask(key, { ...card, links: CONSOLE_LINK, ...(minutes ? { timeout: `${minutes} minutes` } : {}) });
+          const answer = yield* ask(key, { ...card, links: [...extraLinks, ...CONSOLE_LINK], ...(minutes ? { timeout: `${minutes} minutes` } : {}) });
           if (Option.isSome(answer) || !minutes) return { answer };
           const after = yield* ownerMode(`${key}-closed`);
           if (after.by) return { by: after.by, time: after.time };
@@ -1181,7 +1264,7 @@ workflow(
     if (stages.clarify) {
       const clarify = yield* must("clarify", { thread: explore.thread, brief: brief("clarify"), returns: ClarifyOut, timeout: "1 hour" });
       const answers = [];
-      const questions = clarify.value.questions.slice(0, 8);
+      const questions = clarify.value.questions;
       const told = yield* tellRound("clarify", questions);
       for (const [i, q] of questions.entries()) answers.push(yield* askOne(`clarify-${i + 1}`, "clarify", q, told));
       const assumed = clarify.value.assumptions.map((a) => `- ${a}`).join("\n");
@@ -1321,13 +1404,14 @@ workflow(
       variantPicks = picks;
 
       if (!stages.planApproval) break;
-      // With mockups or options, or when the plan is the deliverable (build off), it opens in Plannotator for inline comments.
+      // With mockups or options, or when the plan is the deliverable (build off), it opens in Plannotator (Tailscale HTTPS) for inline comments.
       const reviewOut = join(setup.artifacts, `plannotator-v${version}.json`);
       const reviewFiles = design ? [plan.value.planPath, design.value.indexPath] : [plan.value.planPath];
-      const inPlannotator = (design || stages.build === false)
+      const plannotatorRes = (design || stages.build === false)
         && !(yield* ownerMode(`plannotator-v${version}`)).by // nobody there to read it
-        ? yield* step(`plannotator-v${version}`, { returns: Schema.Boolean }, Effect.sync(() => openPlannotator(reviewFiles, reviewOut, `Plan v${version}${design ? " and mockups" : ""}`)))
-        : false;
+        ? yield* step(`plannotator-v${version}`, { returns: PlannotatorOpenOut }, Effect.promise(() => openPlannotator(reviewFiles, reviewOut, `Plan v${version}${design ? " and mockups" : ""}`)))
+        : { opened: false, url: null };
+      const inPlannotator = plannotatorRes.opened;
       const approveTitle = `Approve plan v${version}${design ? " and mockups" : ""}?`;
       const approveChoices = [
         { value: "Approve", description: "Build it" },
@@ -1335,12 +1419,13 @@ workflow(
         { value: "Revise", description: inPlannotator ? "Write your notes (comments already sent from Plannotator are added); the planner writes the next version" : "Write your notes; the planner writes the next version", requireReason: true },
         { value: "Stop", description: "End this run" },
       ];
+      const extraLinks = plannotatorRes.url ? [{ label: "Open Plannotator review", url: plannotatorRes.url }] : [];
       const { by, time, answer: verdict } = yield* askOwner(`approve-v${version}`, {
         kind: "approval",
         title: approveTitle,
-        data: { summary: plan.value.summary, risk: plan.value.risk ?? "medium", plan: plan.value.planPath, mockups: design ? design.value.indexPath : null, plannotator: inPlannotator },
+        data: { summary: plan.value.summary, risk: plan.value.risk ?? "medium", plan: plan.value.planPath, mockups: design ? design.value.indexPath : null, plannotator: inPlannotator, plannotatorUrl: plannotatorRes.url },
         choices: approveChoices,
-      }, { about: ` (${plan.value.planPath})` });
+      }, { about: ` (${plan.value.planPath})${plannotatorRes.url ? ` — ${plannotatorRes.url}` : ""}`, extraLinks });
       if (!by && (Option.isNone(verdict) || verdict.value.choice === "Stop")) return yield* stop("plan not approved");
       // Comments sent from Plannotator count as notes for whichever choice was made.
       const inline = inPlannotator ? yield* step(`plannotator-read-v${version}`, { returns: Schema.NullOr(Schema.Struct({ decision: Schema.String, feedback: Schema.String })) }, Effect.sync(() => readPlannotator(reviewOut))) : null;
@@ -1383,6 +1468,44 @@ workflow(
         time: usage.outcome === "done" ? usage.value : "not reported",
         artifacts: setup.artifacts,
       };
+    }
+
+    // 2b. Post-approval, pre-build access gate: verify all required API keys, CLI logins, and binaries
+    // in one upfront batch before build starts (never auto-skipped during quiet hours).
+    let proceedWithoutAccess = false;
+    let accessRes = yield* step("access-gate", { returns: AccessCheckOut }, Effect.sync(() => checkAccessManifest(project, plan.value.accessManifest ?? [])));
+    for (let attempt = 1; accessRes.missingRequired.length > 0 && attempt <= 3; attempt++) {
+      const list = accessRes.missingRequired.map((x) => `${x.name}${x.envVar ? ` (${x.envVar})` : ""} [${x.requiredFor}]${x.whereToGet ? ` - ${x.whereToGet}` : ""}`);
+      const lockerNote = LOCKER_WEBHOOK_URL ? ` (or deposit endpoint ${LOCKER_WEBHOOK_URL})` : "";
+      yield* tellAsk(`access-${attempt}`, `Missing required access before build starts:\n- ${list.join("\n- ")}\nDeposit secrets into ~/.locker/keys.txt${lockerNote} or run the listed auth/install commands.`);
+      const ans = yield* ask(`access-gate-ask-${attempt}`, {
+        kind: "access",
+        title: `Missing ${accessRes.missingRequired.length} required key(s)/tool(s) before build`,
+        data: {
+          missingRequired: accessRes.missingRequired,
+          missingOptional: accessRes.missingOptional,
+          ...(LOCKER_WEBHOOK_URL ? { lockerWebhook: LOCKER_WEBHOOK_URL } : {}),
+        },
+        choices: [
+          { value: "All keys/access ready", description: "Re-check now and start build once green" },
+          { value: "Proceed anyway", description: "Continue build; live steps needing missing access will report unverified/blocked" },
+          { value: "Stop", description: "Stop before burning build tokens" },
+        ],
+        links: CONSOLE_LINK,
+      });
+      if (Option.isNone(ans) || ans.value.choice === "Stop") return yield* stop(`access-gate: missing ${accessRes.missingRequired.map((x) => x.name).join(", ")}`);
+      if (ans.value.choice === "Proceed anyway") {
+        proceedWithoutAccess = true;
+        notRun.push(`access-gate: proceeded without ${accessRes.missingRequired.map((x) => x.name).join(", ")}`);
+        break;
+      }
+      accessRes = yield* step(`access-gate-recheck-${attempt}`, { returns: AccessCheckOut }, Effect.sync(() => checkAccessManifest(project, plan.value.accessManifest ?? [], { confirmedManual: true })));
+    }
+    if (accessRes.missingRequired.length > 0 && !proceedWithoutAccess) {
+      return yield* stop(`access-gate: still missing ${accessRes.missingRequired.map((x) => x.name).join(", ")} after 3 checks`);
+    }
+    if (accessRes.missingOptional.length > 0) {
+      readiness.push(`Optional access missing (non-blocking): ${accessRes.missingOptional.map((x) => x.name).join(", ")}`);
     }
 
     const platform = plan.value.platform ?? (plan.value.hasUi ? "web" : "other");
@@ -1430,8 +1553,21 @@ workflow(
     const branchRead = stages.pr || stages.polish || stages.verify || cfg.limits.reviewRounds > 0 || cfg.limits.testRounds > 0;
     if (branchProblem && branchRead) return yield* stop(`build: ${branchProblem}`);
     if (branchProblem) notRun.push(`commit: ${branchProblem}`);
-    const fix = (name, label, findings) =>
-      must(name, { thread: buildThread, brief: brief("fix", { label, findings }), returns: Summary, timeout: "3 hours" });
+    const fix = (name, label, findings, { push = false } = {}) =>
+      Effect.gen(function* () {
+        const beforeSha = branchProblem ? setup.baseRef : yield* step(`${name}-sha0`, { returns: Schema.String }, Effect.sync(() => git(project, ["rev-parse", `refs/heads/${branch}`])));
+        const res = yield* must(name, {
+          ...newThread("build"),
+          brief: brief("fix", { label, findings }) + (push ? PUSH_FIXES : ""),
+          workspace: { type: "worktree", baseRef: branch },
+          returns: FixOut,
+          timeout: "2 hours",
+        });
+        const ff = branchProblem
+          ? { changed: false, sha: beforeSha }
+          : yield* step(`${name}-ff`, { returns: FfOut }, Effect.sync(() => ffBranchFromWorktree(build.value.worktreePath, branch, beforeSha, res.value.worktree, push)));
+        return { ...res, changed: ff.changed, sha: ff.sha };
+      });
     const unchecked = []; // fixes made in the last round of a loop, which nothing checked again
     let lastChecks = { ok: true, results: [], sha: null };
     const runChecks = (name) =>
@@ -1461,28 +1597,9 @@ workflow(
         if (g.outcome === "done" && !g.value.clean) notRun.push(g.value.detail);
       });
 
-    // Hot-zone risk floor (read from baseRef config + DEFAULT_HOT_ZONES) and initial diff size.
-    let hz = branchProblem
-      ? { risk: plan.value.risk ?? "medium", bumped: false, matched: [], diffLines: 0 }
-      : yield* step("hot-zones", { returns: HotZonesOut }, Effect.sync(() => {
-          const files = changedFilesBetween(project, setup.baseRef, branch);
-          const diffLines = countDiffLines(project, setup.baseRef, branch);
-          return { ...effectiveRisk(plan.value.risk ?? "medium", files, setup.baseHotZones), diffLines };
-        }));
-    const buildDiffLines = hz.diffLines;
-    effectivePlanRisk = hz.risk;
-    const refreshRisk = (name) =>
-      Effect.gen(function* () {
-        if (branchProblem) return;
-        const next = yield* step(name, { returns: HotZonesOut }, Effect.sync(() => {
-          const files = changedFilesBetween(project, setup.baseRef, branch);
-          const diffLines = countDiffLines(project, setup.baseRef, branch);
-          return { ...effectiveRisk(plan.value.risk ?? "medium", files, setup.baseHotZones), diffLines };
-        }));
-        hz = next;
-        effectivePlanRisk = next.risk;
-      });
-    const securityFocus = () => (hz.matched.length ? `${HOT_ZONE_SECURITY_FOCUS}\nMatched hot-zone files: ${hz.matched.join(", ")}` : "");
+    // Initial diff size (for simplify threshold and diff-growth guard). Risk stays at the planner's rating.
+    const buildDiffLines = branchProblem ? 0 : yield* step("diff-lines-0", { returns: Schema.Number }, Effect.sync(() => countDiffLines(project, setup.baseRef, branch)));
+    effectivePlanRisk = plan.value.risk ?? "medium";
     const computeQaMode = () =>
       effectivePlanRisk === "high" || ["new-app", "redesign"].includes(triageTaskType) || (plan.value.hasUi && plan.value.uiExists === false)
         ? "deep"
@@ -1500,8 +1617,6 @@ workflow(
       checksRes = yield* runChecks("checks-build-2");
       if (!checksRes.ok) unchecked.push(...checksRes.results.filter((r) => r.exitCode !== 0).map((r) => `check failed: ${r.command} (exit ${r.exitCode})`));
     }
-    // Re-check hot zones after simplify and build-check fixes so edits to auth/billing/infra still bump review & QA.
-    yield* refreshRisk("hot-zones-review");
 
     // 4. Cross-vendor review, each round in a fresh worktree of the build branch. Every round's real findings
     // are fixed, the last one too; the builder's reasons for leaving a finding go to the next reviewer.
@@ -1573,7 +1688,7 @@ workflow(
         ...newThread(role),
         brief: brief("review", {
           ...planVars, round: r, branch, previous, known: knownScope(),
-          security_focus: securityFocus(),
+          security_focus: "",
           checks_summary: checksSummary(),
           round_scope: r >= 2
             ? `Round ${r} focus: first verify round ${r - 1}'s findings against the code, then review ONLY the new diff since round ${r - 1} (\`git diff ${prevReviewSha}...HEAD\`) for regressions. Do not re-open unchanged lines from round 1 unless a new bug was introduced.`
@@ -1612,10 +1727,15 @@ workflow(
       const open = review.value.findings.filter((f) => f.severity !== "minor");
       if (review.value.verdict === "clean" || open.length === 0) break;
       const fixed = yield* fix(`fix-review-${r}`, `review round ${r}`, JSON.stringify(review.value.findings, null, 2));
+      if (!fixed.changed) {
+        const msg = `review round ${r}: fixer made no commits; stopping loop (${fixed.value.summary.slice(0, 120)})`;
+        scopeLog.push(`- ${msg}`);
+        unchecked.push(...open.map((f) => `review: ${f.summary} (${f.file})`));
+        break;
+      }
       // Keep the SHA this round inspected so round r+1 sees all changes introduced by fix-review-r.
       prevReviewSha = reviewedSha;
       const postReviewChecks = yield* runChecks(`checks-review-${r}`);
-      yield* refreshRisk(`hot-zones-fix-review-${r}`);
       const postReviewLines = yield* step(`diff-lines-${r}`, { returns: Schema.Number }, Effect.sync(() => countDiffLines(project, setup.baseRef, branch)));
       if (diffGrowthExceeded(buildDiffLines, postReviewLines)) {
         const msg = `review: stopped early after round ${r} because fixes grew the diff from ${buildDiffLines} to ${postReviewLines} lines`;
@@ -1644,7 +1764,11 @@ workflow(
         coderabbit = { value: { summary: "CodeRabbit CLI completed cleanly (0 findings); no agent fix needed.", blockers: 0 } };
       } else {
         const rawPath = crCli.outcome === "done" ? crCli.value.rawPath : "";
-        coderabbit = yield* maybe("coderabbit", { thread: buildThread, brief: brief("coderabbit", { coderabbit_output: rawPath }), returns: CodeRabbitOut, timeout: "2 hours" });
+        const crBeforeSha = branchProblem ? setup.baseRef : yield* step("coderabbit-sha0", { returns: Schema.String }, Effect.sync(() => git(project, ["rev-parse", `refs/heads/${branch}`])));
+        coderabbit = yield* maybe("coderabbit", { ...newThread("build"), brief: brief("coderabbit", { coderabbit_output: rawPath }), workspace: { type: "worktree", baseRef: branch }, returns: CodeRabbitOut, timeout: "2 hours" });
+        if (coderabbit && !branchProblem) {
+          yield* step("coderabbit-ff", { returns: FfOut }, Effect.sync(() => ffBranchFromWorktree(build.value.worktreePath, branch, crBeforeSha, coderabbit.value.worktree, false)));
+        }
         const postCrChecks = yield* runChecks("checks-coderabbit");
         if (!postCrChecks.ok) unchecked.push(...postCrChecks.results.filter((x) => x.exitCode !== 0).map((x) => `check failed after CodeRabbit: ${x.command} (exit ${x.exitCode})`));
       }
@@ -1666,8 +1790,6 @@ workflow(
       }
     }
 
-    // Re-check hot zones after review fixes, CodeRabbit, and polish so QA depth reflects the latest diff.
-    yield* refreshRisk("hot-zones-test");
     let qaMode = computeQaMode();
 
     // 9. Test the branch the way its user gets it; real failures go back to the builder, the last round's too.
@@ -1700,9 +1822,13 @@ workflow(
       }
       scope.push(...(test.value.outOfScope ?? []));
       if (test.value.status !== "FAILED" || test.value.failures.length === 0) break;
-      yield* fix(`fix-test-${t}`, `test round ${t}`, `${test.value.failures.join("\n")}\n\nFull report: ${test.value.reportPath}`);
+      const fixedTest = yield* fix(`fix-test-${t}`, `test round ${t}`, `${test.value.failures.join("\n")}\n\nFull report: ${test.value.reportPath}`);
+      if (!fixedTest.changed) {
+        scopeLog.push(`- test round ${t}: fixer made no commits; stopping loop`);
+        unchecked.push(...test.value.failures.map((f) => `test: ${f}`));
+        break;
+      }
       const postTestChecks = yield* runChecks(`checks-test-${t}`);
-      yield* refreshRisk(`hot-zones-fix-test-${t}`);
       qaMode = computeQaMode();
       if (!postTestChecks.ok && t === cfg.limits.testRounds) {
         unchecked.push(...postTestChecks.results.filter((x) => x.exitCode !== 0).map((x) => `check failed after test ${t}: ${x.command} (exit ${x.exitCode})`));
@@ -1759,7 +1885,7 @@ workflow(
     const openFindings = review ? review.value.findings.filter((f) => f.severity !== "minor").length : 0;
     const results = [
       `Model profile: ${cfg.models}`,
-      `Risk (effective): ${effectivePlanRisk}${hz.bumped ? ` (bumped from ${plan.value.risk ?? "medium"} by hot zones: ${hz.matched.join(", ")})` : ""}`,
+      `Risk: ${effectivePlanRisk}`,
       `QA mode: ${qaMode}`,
       readiness.length ? `Readiness warnings:\n${readiness.map((w) => `- ${w}`).join("\n")}` : "",
       `Build: ${build.value.summary}`,
@@ -1836,13 +1962,16 @@ workflow(
           const notes = [`Second model (${modelOfThread.get(first.thread?.threadId)?.model ?? "unknown"}): ${first.value.verdict}. ${first.value.summary}`];
           if (found.length > 0) {
             notes.push(`It asked for: ${found.map((f) => `${f.problem} (${f.file})`).join("; ")}`);
+            const secBeforeSha = yield* step(`sha0-second-${name}`, { returns: Schema.String }, Effect.sync(() => git(project, ["rev-parse", `refs/heads/${branch}`])));
             const fixed = yield* maybe(`fix-${name}`, {
-              thread: buildThread,
+              ...newThread("build"),
               brief: brief("fix", { label: "a second opinion before the merge", findings: JSON.stringify(found, null, 2) }) + PUSH_FIXES,
+              workspace: { type: "worktree", baseRef: branch },
               returns: CodeRabbitOut,
               timeout: "2 hours",
             });
             if (!fixed) return leave([...notes, "The builder could not finish the changes."].join("\n"));
+            yield* step(`ff-second-${name}`, { returns: FfOut }, Effect.sync(() => ffBranchFromWorktree(build.value.worktreePath, branch, secBeforeSha, fixed.value.worktree, true)));
             const postSecondChecks = yield* runChecks(`checks-second-${name}`);
             if (!postSecondChecks.ok) return leave([...notes, "Deterministic checks failed after the second-opinion fixes."].join("\n"));
             verifiedSha = postSecondChecks.sha ?? (yield* step(`verified-sha-second-${name}`, { returns: Schema.String }, Effect.sync(() => git(project, ["rev-parse", `refs/heads/${branch}`]))));
@@ -1891,13 +2020,16 @@ workflow(
           const first = yield* comments("pr-comments");
           if (first.outcome === "failed") hold = `CodeRabbit's comments on the pull request could not be read (${first.reason})`;
           else if (first.value.length > 0) {
+            const prBeforeSha = yield* step("sha0-pr-comments", { returns: Schema.String }, Effect.sync(() => git(project, ["rev-parse", `refs/heads/${branch}`])));
             const answered = yield* must("fix-pr-comments", {
-              thread: buildThread,
+              ...newThread("build"),
               brief: brief("fix", { label: "CodeRabbit's comments on the pull request", findings: JSON.stringify(first.value, null, 2) }) +
                 PUSH_FIXES,
+              workspace: { type: "worktree", baseRef: branch },
               returns: CodeRabbitOut,
               timeout: "2 hours",
             });
+            yield* step("ff-pr-comments", { returns: FfOut }, Effect.sync(() => ffBranchFromWorktree(build.value.worktreePath, branch, prBeforeSha, answered.value.worktree, true)));
             prCommentNote = answered.value.summary;
             const postPrChecks = yield* runChecks("checks-post-pr");
             // Update verified/target SHA right after checks independently of comment holds so an override targets this commit.
@@ -1988,7 +2120,7 @@ workflow(
     yield* step.try("metrics", { returns: Schema.Void }, Effect.sync(() => {
       appendFileSync(join(setup.memory, METRICS_FILE), `${formatMetricRow({
         runId: run.id, date: setup.date, harness: setup.harness, taskType: triageTaskType,
-        risk: effectivePlanRisk, hotZones: hz.matched, qaMode, pr: prUrl, merged, verifiedSha,
+        risk: effectivePlanRisk, qaMode, pr: prUrl, merged, verifiedSha,
         testStatus: test ? test.value.status : null,
         reviewVerdict: review ? review.value.verdict : null,
         notRunCount: notRun.length, decidedCount: decidedForYou.length, swapsCount: modelSwaps.length,
@@ -2016,7 +2148,6 @@ workflow(
       fixedNotRechecked: unchecked,
       risk: risk ? risk.value.risk : null,
       effectiveRisk: effectivePlanRisk,
-      hotZones: hz.matched,
       verifiedSha,
       readinessWarnings: readiness,
       followUpsSaved: savedItems.length,

@@ -1,5 +1,5 @@
 {
-  "description": "Vorflux-style: explore, clarifying questions, plan checked by a second model, decisions and approval, mockups or real-component options, build, cross-vendor review loop, simplify, out-of-scope fixes, CodeRabbit, UI polish, test loop, CodeRabbit Verify, PR with a risk score, merge, deploy, project memory.",
+  "description": "Full software factory (v17): explore, clarify, plan with functional proofs & access manifest, tightened plan check, mockups, approval, access gate, isolated build, simplify, cross-vendor review (max 2 rounds), CodeRabbit, polish, real-user QA with visual/video/audio proof, Security & Risk review, PR, merge, deploy, memory.",
   "models": "default",
   "designIn": "html",
   "stages": {
@@ -21,7 +21,7 @@
   },
   "limits": {
     "planVersions": 6,
-    "reviewRounds": 3,
+    "reviewRounds": 2,
     "testRounds": 2,
     "testQuestions": 2,
     "laterQuestions": 3,
