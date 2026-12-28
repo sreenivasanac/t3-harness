@@ -287,8 +287,12 @@ test("checkAccessManifest checks env, binary, allowlisted cli_auth and splits re
     [
       { name: "Present env", kind: "env", envVar: "GEMINI_API_KEY", requiredFor: "build" },
       { name: "Dotenv key", kind: "env", envVar: "ELEVENLABS_API_KEY", requiredFor: "build" },
+      { name: "Locker key", kind: "env", envVar: "RESEND_API_KEY", requiredFor: "build" },
       { name: "Missing required", kind: "env", envVar: "SARVAM_API_KEY", requiredFor: "build", whereToGet: "dashboard.sarvam.ai" },
       { name: "Empty dotenv key", kind: "env", envVar: "EMPTY_KEY", requiredFor: "test" },
+      { name: "Empty dquote key", kind: "env", envVar: "EMPTY_DQUOTE", requiredFor: "test" },
+      { name: "Empty squote key", kind: "env", envVar: "EMPTY_SQUOTE", requiredFor: "test" },
+      { name: "Newline next key", kind: "env", envVar: "NEXTLINE_EMPTY", requiredFor: "test" },
       { name: "Missing optional", kind: "env", envVar: "MODAL_TOKEN", requiredFor: "optional" },
       { name: "FFmpeg", kind: "binary", binary: "ffmpeg", requiredFor: "build" },
       { name: "Unsafe bin", kind: "binary", binary: "ffmpeg; rm -rf /", requiredFor: "build" },
@@ -297,14 +301,26 @@ test("checkAccessManifest checks env, binary, allowlisted cli_auth and splits re
     ],
     {
       env: { GEMINI_API_KEY: "super-secret-value-never-output" },
-      readText: (p) => (p.endsWith("/.env") ? "export ELEVENLABS_API_KEY=abc123\nEMPTY_KEY=\n" : ""),
+      readText: (p) => {
+        if (p.endsWith("/.env")) return 'export ELEVENLABS_API_KEY=abc123\nEMPTY_KEY=\nEMPTY_DQUOTE=""\nEMPTY_SQUOTE=\'\'\nNEXTLINE_EMPTY=\nOTHER_KEY=realval\n';
+        if (p.endsWith("/.locker/keys.txt")) return "# Resend (RESEND_API_KEY)\nre_secret_locker_val\n";
+        return "";
+      },
       hasBin: (b) => b === "ffmpeg",
       checkCli: (c) => c === "gh",
     },
   );
-  assert.equal(res.present.length, 4);
-  assert.deepEqual(res.missingRequired.map((x) => x.name), ["Missing required", "Empty dotenv key", "Unsafe bin"]);
+  assert.equal(res.present.length, 5);
+  assert.deepEqual(res.missingRequired.map((x) => x.name), [
+    "Missing required",
+    "Empty dotenv key",
+    "Empty dquote key",
+    "Empty squote key",
+    "Newline next key",
+    "Unsafe bin",
+  ]);
   assert.deepEqual(res.missingOptional.map((x) => x.name), ["Missing optional", "Unknown CLI"]);
   assert.equal(JSON.stringify(res).includes("super-secret"), false);
   assert.equal(JSON.stringify(res).includes("abc123"), false);
+  assert.equal(JSON.stringify(res).includes("re_secret_locker_val"), false);
 });

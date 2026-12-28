@@ -24,7 +24,7 @@ A multi-model coding harness and software factory for [T3 Code](https://github.c
 
 ## How it works
 
-Every code-changing step finishes before QA so the commit you test is the commit that ships. Independent models check plans, diffs, visual/audio proofs, and security before an atomic merge.
+Every code-changing step finishes before QA so the commit you test is the commit that ships (except when serious PR CodeRabbit comments or a merge-time second-opinion check request a post-QA fix, which reruns the configured deterministic checks before merge). Independent models check plans, diffs, visual/audio proofs, and security before an atomic merge.
 
 ```mermaid
 flowchart LR

@@ -122,10 +122,17 @@ CONSOLE_URL=""
 if [ "${NO_TAILSCALE:-0}" != "1" ] && command -v tailscale >/dev/null 2>&1; then
   TS_DNS=$(tailscale status --json 2>/dev/null | node -e 'try{const j=JSON.parse(require("fs").readFileSync(0,"utf8"));const d=(j?.Self?.DNSName||"").replace(/\.$/,"");if(d)console.log(d);}catch{}' || true)
   if [ -n "$TS_DNS" ]; then
-    CONSOLE_URL="https://$TS_DNS:$CONSOLE_PORT"
-    printf '%s\n' "$CONSOLE_URL" > "$HARNESS_HOME/console-url"
-    tailscale serve --bg --https="$CONSOLE_PORT" "http://127.0.0.1:$CONSOLE_PORT" >/dev/null 2>&1 && echo "tailscale  $CONSOLE_URL" || echo "note: tailscale serve failed for port $CONSOLE_PORT"
+    if tailscale serve --bg --https="$CONSOLE_PORT" "http://127.0.0.1:$CONSOLE_PORT" >/dev/null 2>&1; then
+      CONSOLE_URL="https://$TS_DNS:$CONSOLE_PORT"
+      printf '%s\n' "$CONSOLE_URL" > "$HARNESS_HOME/console-url"
+      echo "tailscale  $CONSOLE_URL"
+    else
+      rm -f "$HARNESS_HOME/console-url"
+      echo "note: tailscale serve failed for port $CONSOLE_PORT"
+    fi
   fi
+else
+  rm -f "$HARNESS_HOME/console-url"
 fi
 
 # ---- Harness Console as a login service (macOS) ----
@@ -158,6 +165,7 @@ if [ "$(uname)" = "Darwin" ] && [ "${NO_LAUNCHD:-0}" != "1" ]; then
   <dict>
     <key>PATH</key><string>$SERVICE_PATH</string>
     <key>HARNESS_CONSOLE_SERVICE</key><string>1</string>
+    <key>HARNESS_CONSOLE_PORT</key><string>$CONSOLE_PORT</string>
     <key>T3CODE_HOME</key><string>$T3_HOME</string>
 $URL_XML
   </dict>

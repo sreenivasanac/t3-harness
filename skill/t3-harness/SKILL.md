@@ -43,7 +43,7 @@ Optional input: `"harness": "quick"` (else the project's `.t3/harness.json`, els
 
 ## Stages added in version 5
 
-- `stages.planCheck`: a second model (`roles.planReview`, else the review role) checks each plan version before the owner sees it (blocking/major findings only).
+- `stages.planCheck`: for medium/high-risk plans (low-risk plans skip it), a second model (`roles.planReview`, else the review role) checks the plan before the owner sees it (blocking/major findings only).
 - `access-gate`: after plan approval and before `build`, checks `accessManifest` keys/CLIs/binaries in one upfront batch (never auto-skipped during night hours; deposits go to `~/.locker/keys.txt` or Tailscale webhook `:4319/deposit`).
 - `risk`: combined Security & Risk review (OWASP 2025, Hetzner/public-repo exposure, cost sanity, hard exclusions for noise).
 - `stages.memory`: a last step updates `~/.agents/projects/<name>/` (`knowledge.md`, `testing.md`, `preferences.md`); every step reads that folder first.

@@ -28,7 +28,7 @@
 // to a second model at night (mergecheck.md), which leans towards merging.
 // Every answer taken this way is listed with the options not taken: decidedForYou in the run's result,
 // decided-for-you.md in the run folder, and the message to notifyThread when the run ends.
-import { readFileSync, writeFileSync, existsSync, mkdirSync, appendFileSync, readdirSync, copyFileSync, openSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, appendFileSync, readdirSync, copyFileSync, openSync, closeSync } from "node:fs";
 import { execFileSync, execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { homedir } from "node:os";
@@ -50,7 +50,8 @@ const AGENTS_HOME = join(homedir(), ".agents");
 const SHARED_MEMORY = join(AGENTS_HOME, "memory");
 // Per-project answers the harness must not ask twice (Verify set up or not, where it deploys).
 const SETTINGS_FILE = "settings.json";
-// Shown as a link on every question card. Prefers HARNESS_CONSOLE_URL, ~/.t3/harness/console-url, or Tailscale Serve DNS.
+// Shown as a link on every question card. Prefers HARNESS_CONSOLE_URL or ~/.t3/harness/console-url
+// (written only after `tailscale serve` succeeds), else loopback.
 const CONSOLE_URL = (() => {
   const port = Number(globalThis.process?.env?.HARNESS_CONSOLE_PORT ?? 4317);
   let raw = (globalThis.process?.env?.HARNESS_CONSOLE_URL ?? "").trim();
@@ -60,13 +61,6 @@ const CONSOLE_URL = (() => {
       try { raw = readFileSync(urlFile, "utf8").trim(); } catch {}
     }
   }
-  if (!raw && globalThis.process?.env?.HARNESS_TAILSCALE !== "0") {
-    try {
-      const out = execFileSync("tailscale", ["status", "--json"], { encoding: "utf8", timeout: 4000 });
-      const dns = JSON.parse(out)?.Self?.DNSName;
-      if (typeof dns === "string" && dns.trim()) raw = `https://${dns.trim().replace(/\.$/, "")}:${port}`;
-    } catch {}
-  }
   if (!raw) raw = `http://127.0.0.1:${port}`;
   try {
     const u = new URL(raw);
@@ -75,6 +69,15 @@ const CONSOLE_URL = (() => {
   } catch {
     return raw.includes("#") ? raw : `${raw.replace(/\/+$/, "")}/#inbox`;
   }
+})();
+const LOCKER_WEBHOOK_URL = (() => {
+  const fromEnv = (globalThis.process?.env?.HARNESS_LOCKER_WEBHOOK_URL ?? "").trim();
+  if (fromEnv) return fromEnv;
+  const f = join(HARNESS_HOME, "locker-url");
+  if (existsSync(f)) {
+    try { return readFileSync(f, "utf8").trim() || null; } catch {}
+  }
+  return null;
 })();
 const CONSOLE_LINK = [{ label: "Open in Harness Console", url: CONSOLE_URL }];
 const PROMPTS = ["common", "triage", "explore", "clarify", "plan", "plancheck", "design", "build", "review", "fix", "simplify", "polish", "test", "verify", "coderabbit", "risk", "pr", "mergecheck", "deploy", "learn"];
@@ -473,7 +476,13 @@ async function openPlannotator(files, out, label) {
     new Promise((resolveStart) => {
       const fd = openSync(logPath, "w");
       const args = ["annotate", ...files, "--gate", "--json", ...(withTailscale ? ["--tailscale"] : []), "--result-file", out, "--title", label];
-      const child = spawn(bin, args, { detached: true, env: { ...process.env, PLANNOTATOR_BROWSER: "none" }, stdio: ["ignore", fd, fd] });
+      let child;
+      try {
+        child = spawn(bin, args, { detached: true, env: { ...process.env, PLANNOTATOR_BROWSER: "none" }, stdio: ["ignore", fd, fd] });
+      } finally {
+        // The child inherits its own descriptor; close the parent's copy immediately.
+        closeSync(fd);
+      }
       let done = false;
       let exitedEarly = false;
       const finish = (res) => { if (!done) { done = true; clearInterval(poll); clearTimeout(timer); child.unref(); resolveStart(res); } };
@@ -1463,14 +1472,20 @@ workflow(
 
     // 2b. Post-approval, pre-build access gate: verify all required API keys, CLI logins, and binaries
     // in one upfront batch before build starts (never auto-skipped during quiet hours).
+    let proceedWithoutAccess = false;
     let accessRes = yield* step("access-gate", { returns: AccessCheckOut }, Effect.sync(() => checkAccessManifest(project, plan.value.accessManifest ?? [])));
     for (let attempt = 1; accessRes.missingRequired.length > 0 && attempt <= 3; attempt++) {
       const list = accessRes.missingRequired.map((x) => `${x.name}${x.envVar ? ` (${x.envVar})` : ""} [${x.requiredFor}]${x.whereToGet ? ` - ${x.whereToGet}` : ""}`);
-      yield* tellAsk(`access-${attempt}`, `Missing required access before build starts:\n- ${list.join("\n- ")}\nDeposit secrets into ~/.locker/keys.txt (or Tailscale webhook :4319/deposit) or run the listed auth/install commands.`);
+      const lockerNote = LOCKER_WEBHOOK_URL ? ` (or deposit endpoint ${LOCKER_WEBHOOK_URL})` : "";
+      yield* tellAsk(`access-${attempt}`, `Missing required access before build starts:\n- ${list.join("\n- ")}\nDeposit secrets into ~/.locker/keys.txt${lockerNote} or run the listed auth/install commands.`);
       const ans = yield* ask(`access-gate-ask-${attempt}`, {
         kind: "access",
         title: `Missing ${accessRes.missingRequired.length} required key(s)/tool(s) before build`,
-        data: { missingRequired: accessRes.missingRequired, missingOptional: accessRes.missingOptional, lockerWebhook: "https://sreenivasans-macbook-pro.tail4ce503.ts.net:4319/deposit" },
+        data: {
+          missingRequired: accessRes.missingRequired,
+          missingOptional: accessRes.missingOptional,
+          ...(LOCKER_WEBHOOK_URL ? { lockerWebhook: LOCKER_WEBHOOK_URL } : {}),
+        },
         choices: [
           { value: "All keys/access ready", description: "Re-check now and start build once green" },
           { value: "Proceed anyway", description: "Continue build; live steps needing missing access will report unverified/blocked" },
@@ -1480,10 +1495,14 @@ workflow(
       });
       if (Option.isNone(ans) || ans.value.choice === "Stop") return yield* stop(`access-gate: missing ${accessRes.missingRequired.map((x) => x.name).join(", ")}`);
       if (ans.value.choice === "Proceed anyway") {
+        proceedWithoutAccess = true;
         notRun.push(`access-gate: proceeded without ${accessRes.missingRequired.map((x) => x.name).join(", ")}`);
         break;
       }
       accessRes = yield* step(`access-gate-recheck-${attempt}`, { returns: AccessCheckOut }, Effect.sync(() => checkAccessManifest(project, plan.value.accessManifest ?? [])));
+    }
+    if (accessRes.missingRequired.length > 0 && !proceedWithoutAccess) {
+      return yield* stop(`access-gate: still missing ${accessRes.missingRequired.map((x) => x.name).join(", ")} after 3 checks`);
     }
     if (accessRes.missingOptional.length > 0) {
       readiness.push(`Optional access missing (non-blocking): ${accessRes.missingOptional.map((x) => x.name).join(", ")}`);

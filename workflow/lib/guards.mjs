@@ -382,8 +382,39 @@ const CLI_AUTH_CHECKS = {
 
 const envFileHasKey = (text, key) => {
   if (typeof text !== "string" || !text) return false;
-  const re = new RegExp(`^\\s*(?:export\\s+)?${key}\\s*=\\s*(?:"[^"]+"|'[^']+'|\\S+)`, "m");
-  return re.test(text);
+  const lineRe = new RegExp(`^[ \\t]*(?:export[ \\t]+)?${key}[ \\t]*=[ \\t]*(.*)$`);
+  for (const raw of text.split(/\r?\n/)) {
+    const m = lineRe.exec(raw);
+    if (!m) continue;
+    const rhs = m[1].trim();
+    if (!rhs || rhs.startsWith("#")) continue;
+    if (rhs.startsWith('"')) {
+      const q = /^"([^"]*)"(?:\s+#.*)?$/.exec(rhs);
+      if (q && q[1].trim().length > 0) return true;
+      continue;
+    }
+    if (rhs.startsWith("'")) {
+      const q = /^'([^']*)'(?:\s+#.*)?$/.exec(rhs);
+      if (q && q[1].trim().length > 0) return true;
+      continue;
+    }
+    return true;
+  }
+  return false;
+};
+
+// Matches either KEY=value or locker-webhook format: "# Label (KEY)" followed by a non-empty value line.
+const lockerFileHasKey = (text, key) => {
+  if (typeof text !== "string" || !text) return false;
+  if (envFileHasKey(text, key)) return true;
+  const lines = text.split(/\r?\n/);
+  const tagRe = new RegExp(`^#.*\\(${key}\\)\\s*$`);
+  for (let i = 0; i < lines.length - 1; i++) {
+    if (!tagRe.test(lines[i])) continue;
+    const next = lines[i + 1].trim();
+    if (next && !next.startsWith("#")) return true;
+  }
+  return false;
 };
 
 // Deterministic post-approval, pre-build access check. Never reads or returns secret values.
@@ -406,6 +437,8 @@ export function checkAccessManifest(project, manifest = [], opts = {}) {
   });
   const dotEnv = readText(join(project, ".env"));
   const sharedEnv = readText(join(homedir(), ".agents", "secrets.env"));
+  const lockerText = readText(join(homedir(), ".locker", "keys.txt"));
+  const hasKey = (v) => Boolean(String(env[v] ?? "").trim()) || envFileHasKey(dotEnv, v) || envFileHasKey(sharedEnv, v) || lockerFileHasKey(lockerText, v);
   const present = [];
   const missingRequired = [];
   const missingOptional = [];
@@ -416,9 +449,7 @@ export function checkAccessManifest(project, manifest = [], opts = {}) {
     let ok = false;
     if (item.kind === "env") {
       const v = String(item.envVar ?? "").trim();
-      if (/^[A-Z_][A-Z0-9_]*$/.test(v)) {
-        ok = Boolean(String(env[v] ?? "").trim()) || envFileHasKey(dotEnv, v) || envFileHasKey(sharedEnv, v);
-      }
+      if (/^[A-Z_][A-Z0-9_]*$/.test(v)) ok = hasKey(v);
     } else if (item.kind === "binary") {
       const bin = String(item.binary ?? item.name).trim();
       ok = /^[A-Za-z0-9._-]+$/.test(bin) && hasBin(bin);
@@ -427,11 +458,7 @@ export function checkAccessManifest(project, manifest = [], opts = {}) {
       ok = Object.hasOwn(CLI_AUTH_CHECKS, cli) && checkCli(cli);
     } else {
       const v = String(item.envVar ?? "").trim();
-      if (v && /^[A-Z_][A-Z0-9_]*$/.test(v)) {
-        ok = Boolean(String(env[v] ?? "").trim()) || envFileHasKey(dotEnv, v) || envFileHasKey(sharedEnv, v);
-      } else {
-        ok = false;
-      }
+      if (v && /^[A-Z_][A-Z0-9_]*$/.test(v)) ok = hasKey(v);
     }
     const entry = {
       name: item.name.trim(),

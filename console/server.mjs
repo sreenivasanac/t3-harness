@@ -379,40 +379,59 @@ async function openReview(runId, name, key) {
 
   const review = { status: "starting", url: null, files: safe.length, error: null };
   reviews.set(key, review);
-  const annotateArgs = ["annotate", ...safe, "--gate", "--json", ...(TAILSCALE_ON ? ["--tailscale"] : []), "--title", `${name}: plan${safe.length > 1 ? " and mockups" : ""}`];
-  const child = spawn(PLANNOTATOR_BIN, annotateArgs, {
-    env: { ...process.env, ...PLANNOTATOR_ENV }, stdio: ["ignore", "pipe", "pipe"],
-  });
-  let out = "";
-  const ready = new Promise((ok, fail) => {
+  const startAnnotate = (withTailscale) => new Promise((ok, fail) => {
+    const annotateArgs = ["annotate", ...safe, "--gate", "--json", ...(withTailscale ? ["--tailscale"] : []), "--title", `${name}: plan${safe.length > 1 ? " and mockups" : ""}`];
+    const child = spawn(PLANNOTATOR_BIN, annotateArgs, {
+      env: { ...process.env, ...PLANNOTATOR_ENV }, stdio: ["ignore", "pipe", "pipe"],
+    });
+    let out = "";
+    let started = false;
+    let settled = false;
+    let timer;
+    const settle = (fn, arg) => { if (settled) return; settled = true; clearTimeout(timer); fn(arg); };
     const seen = (chunk) => {
       const text = String(chunk);
       const urls = [...text.matchAll(/session ready:\s*(https?:\/\/\S+)/gi)].map((m) => m[1]);
       const tsUrl = [...text.matchAll(/(https:\/\/[^\s]+ts\.net(?::\d+)?\S*)/gi)].map((m) => m[1])[0];
       const picked = tsUrl ?? urls.find((u) => u.startsWith("https://")) ?? urls[0];
-      if (picked && review.status === "starting") { review.url = picked; review.status = "open"; keepReview(runId, name, safe); ok(); }
+      if (picked && !started) {
+        started = true;
+        review.url = picked;
+        review.status = "open";
+        keepReview(runId, name, safe);
+        settle(ok, { child, getOut: () => out });
+      }
     };
     child.stdout.on("data", (c) => { out += c; seen(c); });
     child.stderr.on("data", seen);
-    // Plannotator ending before it is ready (a crash, a bad file) must answer the request, not leave it waiting.
+    // Plannotator ending before it is ready (e.g., Tailscale unavailable) can fall back once to loopback.
     child.on("close", (code) => {
-      if (review.status !== "starting") return;
+      if (started) return;
+      if (withTailscale && code !== 0) { settle(ok, { retry: true }); return; }
       review.status = "failed"; review.error = `Plannotator stopped while starting (exit ${code})`;
-      fail(new Fail(500, review.error));
+      settle(fail, new Fail(500, review.error));
     });
-    child.on("error", (e) => { review.status = "failed"; review.error = e.code === "ENOENT" ? "Plannotator is not installed" : e.message; fail(new Fail(500, review.error)); });
-    setTimeout(() => {
-      if (review.status !== "starting") return;
+    child.on("error", (e) => {
+      if (started) return;
+      review.status = "failed"; review.error = e.code === "ENOENT" ? "Plannotator is not installed" : e.message;
+      settle(fail, new Fail(500, review.error));
+    });
+    timer = setTimeout(() => {
+      if (started || settled) return;
       review.status = "failed"; review.error = "Plannotator did not start in 20 seconds";
-      child.kill(); fail(new Fail(504, review.error));
-    }, 20000).unref();
+      child.kill(); settle(fail, new Fail(504, review.error));
+    }, 20000);
+    timer.unref();
   });
+  let started = await startAnnotate(TAILSCALE_ON);
+  if (started.retry) started = await startAnnotate(false);
+  const { child, getOut } = started;
   children.add(child);
   child.on("close", async () => {
     children.delete(child);
     dropReview(runId, name); // the review ended (answered, dismissed or crashed): nothing to reopen
     if (review.status === "failed") return;
-    const result = parseGateOutput(out);
+    const result = parseGateOutput(getOut());
     const value = fromPlannotator(result);
     try {
       if (value?.reason) {
@@ -424,7 +443,6 @@ async function openReview(runId, name, key) {
       else review.status = "closed"; // dismissed: the question stays open
     } catch (e) { review.status = "failed"; review.error = e.message; }
   });
-  await ready;
   return review;
 }
 

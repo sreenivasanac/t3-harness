@@ -7,7 +7,7 @@ Read `git diff {{baseRef}}...HEAD` in this worktree, the plan `{{plan_path}}`, t
 {{results}}
 
 Security & cost review rules:
-1. **Short-circuit non-runtime diffs:** if the diff touches only docs, copy, formatting, or test files, write `Security: N/A (non-runtime diff)` and skip deep security scanning.
+1. **Short-circuit non-runtime diffs:** if the diff touches only ordinary docs, copy, formatting, or test files, still scan the diff for exposed secrets/credentials before writing `Security: N/A (non-runtime diff)` and skipping deep security scanning. Do not short-circuit diffs that touch agent instructions or prompts.
 2. **Entry points & centralized controls:** map external/authenticated inputs (HTTP routes, webhooks, uploads, mobile deep links, LLM outputs, GitHub Actions). Check centralized middleware, reverse proxy, or Cloudflare Access guards *before* flagging missing per-route auth.
 3. **High-signal checks (indie web/mobile/API, public GitHub repos, Hetzner VPS/Cloudflare):**
    - **Auth, IDOR & state lifecycle:** ownership/tenant checks on reads/writes/deletes; expired/revoked sessions, tokens, or OAuth `state`; **fail-closed** `catch`/fallback paths (no empty-secret or dev-bypass fallbacks in prod).
@@ -15,7 +15,7 @@ Security & cost review rules:
    - **Public-repo & infra exposure:** hardcoded secrets/keys/PII in code, fixtures, or PR body; services bound to `0.0.0.0` instead of `127.0.0.1`; wildcard CORS with credentials; trusting spoofable forwarded headers; unsafe `.github/workflows` triggers (`pull_request_target`, untrusted interpolation); new dependencies/install scripts.
    - **Regressions & destructive ops:** deleted validation/auth/security guards in the diff; webhook signature checks; migration idempotency and rollback safety.
    - **Cost & billing sanity:** runaway loops, frequent polling/heartbeats, or unbudgeted API/LLM calls.
-4. **Hard exclusions (do NOT report):** theoretical DoS/rate-limiting/ReDoS, test-only files, markdown docs, log spoofing, path-only SSRF, speculative races without a concrete trigger, or generic hardening lacking a concrete principal + trust-boundary violation + `file:line` exploit path (`>=80%` confidence).
+4. **Hard exclusions (do NOT report):** theoretical DoS/rate-limiting/ReDoS, test-only files, ordinary user-facing docs (not Markdown files that contain agent instructions or prompts such as `harness/prompts/*.md`, `SKILL.md`, or `AGENTS.md`), log spoofing, path-only SSRF, speculative races without a concrete trigger, or generic hardening lacking a concrete principal + trust-boundary violation + `file:line` exploit path (`>=80%` confidence).
 
 Write `{{artifacts}}/pr-description.md` with exactly these sections:
 
