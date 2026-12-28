@@ -111,23 +111,24 @@ export function hitDetails({ t3Home, instanceId, model, now = Date.now() }) {
 }
 
 // The option id each provider uses for reasoning effort.
-export function effortOptionId(instanceId) {
+export function effortOptionId(instanceId, model = "") {
   if (instanceId.startsWith("claudeAgent")) return "effort";
   if (instanceId.startsWith("codex")) return "reasoningEffort";
   if (isAntigravity(instanceId)) return "thought_level";
+  if (instanceId === "cursor") return String(model).startsWith("gpt-") ? "reasoning" : "reasoning_effort";
   return null;
 }
 
 // The effort a model spec asks for (low, medium, high, ...), whatever the provider calls the option.
 export function effortOf(spec) {
-  const id = spec?.instanceId ? effortOptionId(spec.instanceId) : null;
+  const id = spec?.instanceId ? effortOptionId(spec.instanceId, spec.model) : null;
   return spec?.options?.find((o) => o.id === id)?.value ?? null;
 }
 
 // A stand-in spec with the effort carried over from the model it replaces, unless the spec names its own.
 export function withEffort(spec, effort) {
   if (spec.options?.length || !effort) return { instanceId: spec.instanceId, model: spec.model, ...(spec.options ? { options: spec.options } : {}) };
-  const id = effortOptionId(spec.instanceId);
+  const id = effortOptionId(spec.instanceId, spec.model);
   return { instanceId: spec.instanceId, model: spec.model, ...(id ? { options: [{ id, value: effort }] } : {}) };
 }
 

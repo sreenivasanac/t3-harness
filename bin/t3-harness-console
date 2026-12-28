@@ -1,12 +1,29 @@
 #!/usr/bin/env node
 // Starts the Harness Console. Node resolves this file's real path, so it works through a symlink in ~/.local/bin.
 // When a Console already answers on the port (the launchd service from install.sh), it prints that Console's
-// sign-in link instead of starting a second one. It never opens a browser.
-import { readFileSync } from "node:fs";
+// Tailscale sign-in link (or loopback if Tailscale is unavailable). It never opens a browser.
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
 const port = Number(process.env.HARNESS_CONSOLE_PORT ?? 4317);
+function publicBase(home) {
+  const fromEnv = (process.env.HARNESS_CONSOLE_URL ?? "").trim();
+  if (fromEnv) { try { return new URL(fromEnv).origin; } catch {} }
+  const urlFile = join(home, "console-url");
+  if (existsSync(urlFile)) {
+    try { return new URL(readFileSync(urlFile, "utf8").trim()).origin; } catch {}
+  }
+  if (process.env.HARNESS_TAILSCALE !== "0") {
+    try {
+      const dns = JSON.parse(execFileSync("tailscale", ["status", "--json"], { encoding: "utf8", timeout: 4000 }))?.Self?.DNSName;
+      if (typeof dns === "string" && dns.trim()) return `https://${dns.trim().replace(/\.$/, "")}:${port}`;
+    } catch {}
+  }
+  return `http://127.0.0.1:${port}`;
+}
+
 if (process.env.HARNESS_CONSOLE_SERVICE !== "1") {
   let running = false;
   try {
@@ -16,7 +33,7 @@ if (process.env.HARNESS_CONSOLE_SERVICE !== "1") {
   if (running) {
     const home = process.env.T3_HARNESS_HOME ?? join(process.env.T3CODE_HOME ?? join(homedir(), ".t3"), "harness");
     const token = readFileSync(join(home, "console-token"), "utf8").trim();
-    console.log(`Harness Console (already running): http://127.0.0.1:${port}/?t=${token}`);
+    console.log(`Harness Console (already running): ${publicBase(home)}/?t=${token}`);
     console.log("Open that link once (in T3's browser panel or any browser); it sets a cookie and the token leaves the address bar.");
     process.exit(0);
   }

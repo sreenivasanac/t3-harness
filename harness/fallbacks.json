@@ -89,6 +89,10 @@
     ],
     "gpt-6.3-astra": [
       {
+        "instanceId": "codex",
+        "model": "gpt-6.3-astra"
+      },
+      {
         "instanceId": "antigravity",
         "model": "gemini-4-neon"
       },
@@ -136,6 +140,10 @@
     "planReview2"
   ],
   "checkers": [
+    {
+      "instanceId": "cursor",
+      "model": "gpt-6.3-astra"
+    },
     {
       "instanceId": "antigravity",
       "model": "gemini-4-neon"

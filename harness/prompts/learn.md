@@ -18,7 +18,7 @@ Rules:
 - A mistake that came back despite a note becomes a suggested check (prefer writing the rule or test in `fix.md` when it fits), not a longer note.
 - Agent-to-agent review chatter never becomes memory; keep only durable repo facts and owner-confirmed decisions.
 - Preserve dismissal reasons in `ignored.md` so dismissed findings stay dismissed.
-- One fact per bullet, with the date (`{{date}}`) in brackets at its end. Name files and commands exactly.
+- One fact per bullet, with the date (`{{date}}`) in brackets at its end. Name files and commands exactly. Stamp `Last verified: {{date}} (<short HEAD SHA>)` at the top of `testing.md` and `knowledge.md` when you update them so stale commands are easy to spot.
 - An answer marked as decided by the harness was not the owner's: it stays out of `preferences.md`.
 - Name a key, never its value: no secret, token, password or `.env` contents.
 - If this run taught nothing durable for a file, leave it unchanged.

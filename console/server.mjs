@@ -5,7 +5,7 @@
 // It only talks to this machine: the `t3` CLI, files under ~/.t3/harness and the project's .t3 folder, and
 // T3's own database (read-only, for the project list). Bound to 127.0.0.1 and guarded by a token cookie.
 import http from "node:http";
-import { execFile, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync, chmodSync } from "node:fs";
 import { homedir } from "node:os";
@@ -31,6 +31,8 @@ const EXTRA_PROJECTS_FILE = join(HARNESS_HOME, "console-projects.json"); // fold
 // Plannotator reviews that were open, so a restart (sleep, launchd, a crash) reopens them with their drafts.
 const OPEN_REVIEWS_FILE = join(HARNESS_HOME, "console-reviews.json");
 const DEFAULT_PROFILE = "default"; // same as workflow/harness.ts
+const CONSOLE_URL_FILE = join(HARNESS_HOME, "console-url");
+const TAILSCALE_ON = process.env.HARNESS_TAILSCALE !== "0";
 // Set by the launchd service: the log is a file, so the start line leaves out the token.
 const AS_SERVICE = process.env.HARNESS_CONSOLE_SERVICE === "1";
 const PUBLIC = join(dirname(fileURLToPath(import.meta.url)), "public");
@@ -38,11 +40,40 @@ const MAX_BODY = 2 * 1024 * 1024;
 const MAX_REVIEW_FILES = 40;
 const RUN_CONFIG_FILE = "config.json"; // a run's roles and modes, written by the workflow's setup step
 // Plannotator runs with sharing, telemetry, the web reader and its AI helper turned off: nothing leaves the machine.
-// PLANNOTATOR_REMOTE=0 keeps its server on 127.0.0.1 even inside an SSH session.
+// Keep PLANNOTATOR_REMOTE=0 only when Tailscale publishing is disabled.
 const PLANNOTATOR_ENV = {
-  PLANNOTATOR_REMOTE: "0", PLANNOTATOR_BROWSER: "none", PLANNOTATOR_SHARE: "disabled", PLANNOTATOR_AI: "disabled",
+  ...(TAILSCALE_ON ? {} : { PLANNOTATOR_REMOTE: "0" }),
+  PLANNOTATOR_BROWSER: "none", PLANNOTATOR_SHARE: "disabled", PLANNOTATOR_AI: "disabled",
   PLANNOTATOR_JINA: "0", NO_ANON_PING: "1", DO_NOT_TRACK: "1",
 };
+
+function detectPublicBaseUrl() {
+  const fromEnv = (process.env.HARNESS_CONSOLE_URL ?? "").trim();
+  if (fromEnv) { try { return new URL(fromEnv).origin; } catch {} }
+  try {
+    if (existsSync(CONSOLE_URL_FILE)) {
+      const text = readFileSync(CONSOLE_URL_FILE, "utf8").trim();
+      if (text) return new URL(text).origin;
+    }
+  } catch {}
+  if (TAILSCALE_ON) {
+    try {
+      const raw = execFileSync("tailscale", ["status", "--json"], { encoding: "utf8", timeout: 4000 });
+      const dns = JSON.parse(raw)?.Self?.DNSName;
+      if (typeof dns === "string" && dns.trim()) return `https://${dns.trim().replace(/\.$/, "")}:${PORT}`;
+    } catch {}
+  }
+  return null;
+}
+const PUBLIC_BASE = detectPublicBaseUrl();
+const ALLOWED_HOSTS = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`]);
+if (PUBLIC_BASE) {
+  try {
+    const u = new URL(PUBLIC_BASE);
+    ALLOWED_HOSTS.add(u.host);
+    ALLOWED_HOSTS.add(u.hostname);
+  } catch {}
+}
 
 const run = promisify(execFile);
 const t3 = async (args) => (await run(T3_BIN, args, { maxBuffer: 32 * 1024 * 1024 })).stdout;
@@ -252,7 +283,12 @@ function runFiles(artifacts) {
   for (const f of readdirSync(artifacts).sort()) {
     if (/^(plan-v\d+|notes-.+|pr-description|decided-for-you)\.md$/.test(f) || /^plancheck-v\d+\.json$/.test(f)) out.push({ label: f, path: join(artifacts, f) });
     else if (f === "design" && existsSync(join(artifacts, f, "index.html"))) out.push({ label: "mockups", path: join(artifacts, f, "index.html") });
-    else if (/^test-\d+$/.test(f) && existsSync(join(artifacts, f, "report.md"))) out.push({ label: `${f} report`, path: join(artifacts, f, "report.md") });
+    else if (/^test-\d+$/.test(f)) {
+      if (existsSync(join(artifacts, f, "report.md"))) out.push({ label: `${f} report`, path: join(artifacts, f, "report.md") });
+      for (const m of readdirSync(join(artifacts, f)).sort()) {
+        if (/\.(mp4|webm|png|m4a)$/i.test(m)) out.push({ label: `${f}/${m}`, path: join(artifacts, f, m) });
+      }
+    }
   }
   return out;
 }
@@ -343,14 +379,18 @@ async function openReview(runId, name, key) {
 
   const review = { status: "starting", url: null, files: safe.length, error: null };
   reviews.set(key, review);
-  const child = spawn(PLANNOTATOR_BIN, ["annotate", ...safe, "--gate", "--json", "--title", `${name}: plan${safe.length > 1 ? " and mockups" : ""}`], {
+  const annotateArgs = ["annotate", ...safe, "--gate", "--json", ...(TAILSCALE_ON ? ["--tailscale"] : []), "--title", `${name}: plan${safe.length > 1 ? " and mockups" : ""}`];
+  const child = spawn(PLANNOTATOR_BIN, annotateArgs, {
     env: { ...process.env, ...PLANNOTATOR_ENV }, stdio: ["ignore", "pipe", "pipe"],
   });
   let out = "";
   const ready = new Promise((ok, fail) => {
     const seen = (chunk) => {
-      const m = /session ready:\s*(http:\/\/\S+)/.exec(String(chunk));
-      if (m && review.status === "starting") { review.url = m[1]; review.status = "open"; keepReview(runId, name, safe); ok(); }
+      const text = String(chunk);
+      const urls = [...text.matchAll(/session ready:\s*(https?:\/\/\S+)/gi)].map((m) => m[1]);
+      const tsUrl = [...text.matchAll(/(https:\/\/[^\s]+ts\.net(?::\d+)?\S*)/gi)].map((m) => m[1])[0];
+      const picked = tsUrl ?? urls.find((u) => u.startsWith("https://")) ?? urls[0];
+      if (picked && review.status === "starting") { review.url = picked; review.status = "open"; keepReview(runId, name, safe); ok(); }
     };
     child.stdout.on("data", (c) => { out += c; seen(c); });
     child.stderr.on("data", seen);
@@ -389,7 +429,7 @@ async function openReview(runId, name, key) {
 }
 
 // ---- HTTP ----
-const TYPES = { ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".md": "text/plain; charset=utf-8", ".json": "application/json; charset=utf-8", ".txt": "text/plain; charset=utf-8" };
+const TYPES = { ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".mp4": "video/mp4", ".webm": "video/webm", ".m4a": "audio/mp4", ".md": "text/plain; charset=utf-8", ".json": "application/json; charset=utf-8", ".txt": "text/plain; charset=utf-8" };
 
 async function body(req) {
   let size = 0; const chunks = [];
@@ -532,22 +572,24 @@ async function serveFile(res, path, sandbox) {
   res.writeHead(200, {
     "content-type": type, "cache-control": "no-store", "x-content-type-options": "nosniff",
     // Run files (mockups) are agent-written HTML: sandboxed so they cannot reach the Console's API or cookie.
-    ...(sandbox ? { "content-security-policy": "sandbox allow-scripts; default-src 'self' 'unsafe-inline' data: blob:" } : { "content-security-policy": "default-src 'self'; frame-src 'self' http://localhost:* http://127.0.0.1:*; img-src 'self' data:" }),
+    ...(sandbox ? { "content-security-policy": "sandbox allow-scripts; default-src 'self' 'unsafe-inline' data: blob:; media-src 'self' data: blob:" } : { "content-security-policy": "default-src 'self'; frame-src 'self' https://*.ts.net:* http://localhost:* http://127.0.0.1:*; img-src 'self' data:; media-src 'self' data: blob:" }),
   });
   res.end(readFileSync(path));
 }
 
 const server = http.createServer(async (req, res) => {
   try {
-    // Only this page, on this machine: reject other Host headers (DNS rebinding) and cross-site writes.
+    // Only this machine or its Tailscale host: reject other Host headers (DNS rebinding) and cross-site writes.
     const host = req.headers.host ?? "";
-    need([`127.0.0.1:${PORT}`, `localhost:${PORT}`].includes(host), "wrong host", 403);
-    const url = new URL(req.url, `http://${host}`);
+    need(ALLOWED_HOSTS.has(host), "wrong host", 403);
+    const proto = req.headers["x-forwarded-proto"] === "https" ? "https" : "http";
+    const url = new URL(req.url, `${proto}://${host}`);
     const cookie = /(?:^|;\s*)hc=([a-f0-9]+)/.exec(req.headers.cookie ?? "")?.[1];
 
     if (url.searchParams.has("t")) {
       need(tokenOk(url.searchParams.get("t")), "wrong token", 403);
-      res.writeHead(302, { "set-cookie": `hc=${TOKEN}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000`, location: "/" });
+      const secureFlag = proto === "https" ? "; Secure" : "";
+      res.writeHead(302, { "set-cookie": `hc=${TOKEN}; HttpOnly; SameSite=Strict${secureFlag}; Path=/; Max-Age=31536000`, location: "/" });
       return res.end();
     }
     if (!tokenOk(cookie)) {
@@ -556,7 +598,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method !== "GET") {
       const origin = req.headers.origin;
-      need(!origin || origin === `http://${host}`, "cross-site request refused", 403);
+      need(!origin || origin === `http://${host}` || origin === `https://${host}`, "cross-site request refused", 403);
     }
 
     const route = routes[`${req.method} ${url.pathname}`];
@@ -588,9 +630,10 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-  if (AS_SERVICE) console.log(`Harness Console running on http://${HOST}:${PORT} (run t3-harness-console to print the sign-in link)`);
+  const showBase = PUBLIC_BASE ?? `http://${HOST}:${PORT}`;
+  if (AS_SERVICE) console.log(`Harness Console running on ${showBase} (bound ${HOST}:${PORT}; run t3-harness-console to print the sign-in link)`);
   else {
-    console.log(`Harness Console: http://${HOST}:${PORT}/?t=${TOKEN}`);
+    console.log(`Harness Console: ${showBase}/?t=${TOKEN}`);
     console.log("Open that link once (in T3's browser panel or any browser); it sets a cookie and the token leaves the address bar.");
   }
   restoreReviews();

@@ -135,7 +135,7 @@ export function isInside(file, roots) {
 
 // ---- run detail ----
 // The option id that carries a model's effort: "effort" (Claude), "reasoningEffort" (Codex).
-export const EFFORT_OPTION = /effort/i;
+export const EFFORT_OPTION = /effort|reasoning|thought_level/i;
 
 // The roles whose model a workflow step used, in the order the workflow tries them (its newThread(r, fallback)).
 // The first role also names the permission mode. Null for a step name the workflow does not produce.
@@ -223,6 +223,7 @@ export const WORKFLOW_STEPS = [
   { id: "plancheck", label: "Plan check", kind: "agent", stage: "planCheck", role: "planReview", prompt: "plancheck", match: "yield* checkPlan(" },
   { id: "design", label: "Mockups (UI tasks)", kind: "agent", stage: "design", role: "design", prompt: "design", match: "must(`design-v" },
   { id: "approve", label: "Plan approval", kind: "ask", stage: "planApproval", role: null, prompt: null, match: "askOwner(`approve-v" },
+  { id: "access-gate", label: "Access & keys gate", kind: "code", stage: "build", role: null, prompt: null, match: 'step("access-gate"' },
   { id: "build", label: "Build", kind: "agent", stage: "build", role: "build", prompt: "build", match: 'must("build"' },
   { id: "simplify", label: "Simplify", kind: "agent", stage: "simplify", role: "build", prompt: "simplify", match: 'maybe("simplify"' },
   { id: "checks", label: "Deterministic project checks", kind: "code", stage: null, role: null, prompt: null, match: 'runChecks("checks-build"' },
@@ -232,7 +233,7 @@ export const WORKFLOW_STEPS = [
   { id: "polish", label: "UI polish (UI tasks)", kind: "agent", stage: "polish", role: "polish", prompt: "polish", match: 'maybe("polish-1"' },
   { id: "test", label: "Test, fixed by the builder", kind: "agent", stage: null, role: "test", prompt: "test", match: "must(`test-" },
   { id: "verify", label: "CodeRabbit Verify (web)", kind: "agent", stage: "verify", role: "test", prompt: "verify", match: 'maybe("verify"' },
-  { id: "risk", label: "Risk score", kind: "agent", stage: "pr", role: "risk", prompt: "risk", match: 'maybe("risk"' },
+  { id: "risk", label: "Security & risk review", kind: "agent", stage: "pr", role: "risk", prompt: "risk", match: 'maybe("risk"' },
   { id: "learn", label: "Project memory", kind: "agent", stage: "memory", role: "memory", prompt: "learn", match: 'maybe("learn"' },
   { id: "pr", label: "Pull request", kind: "agent", stage: "pr", role: "build", prompt: "pr", match: 'must("pr"' },
   { id: "mergecheck", label: "Second opinion on a doubtful merge (at night)", kind: "agent", stage: "merge", role: "review", prompt: "mergecheck", match: 'brief("mergecheck"' },

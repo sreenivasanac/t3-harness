@@ -1,63 +1,9 @@
-// Deterministic guard, readiness, services.yaml, and CodeRabbit parsing helpers for harness.ts.
+// Deterministic guard, readiness, access-manifest, services.yaml, and CodeRabbit parsing helpers for harness.ts.
 // Pure functions plus small read-only filesystem checks; zero external dependencies.
 import { existsSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { homedir } from "node:os";
 import { join, posix } from "node:path";
-
-// High-blast-radius paths that bump review risk to "high" regardless of the planner's self-rating.
-export const DEFAULT_HOT_ZONES = [
-  /(^|\/)(auth|login|session|oauth|jwt|rbac|permission|security|crypto|webhook)/i,
-  /(^|\/)(billing|payment|stripe|checkout|subscription|pricing)/i,
-  /(^|\/)(migrations?|schema|prisma|drizzle).*\.(sql|ts|js|py|prisma)$/i,
-  /(^|\/)(\.github\/workflows\/|nginx|dockerfile|docker-compose|wrangler\.|caddy|systemd|hooks\/|secret)/i,
-];
-
-const RISK_ORDER = { low: 0, medium: 1, high: 2 };
-
-// Converts a simple glob (*, **, ?) into an anchored case-insensitive RegExp.
-export function globToRegex(glob) {
-  const clean = String(glob ?? "").trim().replace(/^\/+/, "");
-  let re = "";
-  for (let i = 0; i < clean.length; i++) {
-    const ch = clean[i];
-    if (ch === "*") {
-      if (clean[i + 1] === "*") {
-        re += clean[i + 2] === "/" ? "(?:.*/)?" : ".*";
-        i += clean[i + 2] === "/" ? 2 : 1;
-      } else {
-        re += "[^/]*";
-      }
-    } else if (ch === "?") {
-      re += "[^/]";
-    } else if (/[.+^${}()|[\]\\]/.test(ch)) {
-      re += `\\${ch}`;
-    } else {
-      re += ch;
-    }
-  }
-  return new RegExp(`^${re}$`, "i");
-}
-
-// Checks changed relative file paths against DEFAULT_HOT_ZONES plus any extra globs from baseRef config.
-export function matchHotZones(files = [], extraGlobs = []) {
-  const extras = (Array.isArray(extraGlobs) ? extraGlobs : [])
-    .filter((g) => typeof g === "string" && g.trim())
-    .map(globToRegex);
-  const matched = [];
-  for (const raw of files) {
-    const f = String(raw ?? "").trim().replace(/^\.\//, "");
-    if (!f) continue;
-    if (DEFAULT_HOT_ZONES.some((r) => r.test(f)) || extras.some((r) => r.test(f))) matched.push(f);
-  }
-  return { hit: matched.length > 0, matched };
-}
-
-// Floor only: never downgrades planRisk, and bumps to "high" whenever a hot-zone file is touched.
-export function effectiveRisk(planRisk, files = [], extraGlobs = []) {
-  const base = Object.hasOwn(RISK_ORDER, planRisk) ? planRisk : "medium";
-  const { hit, matched } = matchHotZones(files, extraGlobs);
-  if (!hit) return { risk: base, bumped: false, matched };
-  return { risk: "high", bumped: RISK_ORDER[base] < RISK_ORDER.high, matched };
-}
 
 // Stops review-fix loops when fixes expand the diff substantially beyond the initial build.
 export function diffGrowthExceeded(baseLines, nowLines, { ratio = 1.5, minDelta = 200 } = {}) {
@@ -425,13 +371,79 @@ export function formatMetricRow(row) {
   return JSON.stringify(row);
 }
 
-// Security checklist added to review briefs when hot-zone files are touched (mined from Factory-AI/skills & Cloudflare).
-export const HOT_ZONE_SECURITY_FOCUS = [
-  "Hot-zone security focus (these files have higher blast radius; verify exploitability before reporting):",
-  "- Trace reachability from entry points (`EXTERNAL`, `AUTHENTICATED`, `INTERNAL`, `UNREACHABLE`).",
-  "- Check authentication, authorization, and user/tenant isolation on every touched route, action, or query.",
-  "- Trace attacker-controlled input from source to sink (SQL, shell commands, HTML/XSS, SSRF, path traversal, redirects).",
-  "- Check secret/token handling, env fallbacks, and error messages so internals or credentials never leak.",
-  "- Check billing, webhook signature verification, migration idempotency, and rollback safety.",
-  "- Filter out unreachable or non-exploitable theoretical concerns; cite concrete file:line and repro steps.",
-].join("\n");
+const CLI_AUTH_CHECKS = {
+  gh: ["gh", "auth", "status"],
+  coderabbit: ["coderabbit", "auth", "status"],
+  gcloud: ["gcloud", "auth", "list", "--filter=status:ACTIVE", "--format=value(account)"],
+  modal: ["modal", "token", "info"],
+  wrangler: ["wrangler", "whoami"],
+  cf: ["cf", "whoami"],
+};
+
+const envFileHasKey = (text, key) => {
+  if (typeof text !== "string" || !text) return false;
+  const re = new RegExp(`^\\s*(?:export\\s+)?${key}\\s*=\\s*(?:"[^"]+"|'[^']+'|\\S+)`, "m");
+  return re.test(text);
+};
+
+// Deterministic post-approval, pre-build access check. Never reads or returns secret values.
+export function checkAccessManifest(project, manifest = [], opts = {}) {
+  const env = opts.env ?? process.env;
+  const readText = opts.readText ?? ((p) => (existsSync(p) ? readFileSync(p, "utf8") : ""));
+  const hasBin = opts.hasBin ?? ((bin) => {
+    try {
+      execFileSync("/bin/zsh", ["-lc", 'command -v "$1" >/dev/null 2>&1', "zsh", bin], { timeout: 10_000, stdio: "ignore" });
+      return true;
+    } catch { return false; }
+  });
+  const checkCli = opts.checkCli ?? ((cli) => {
+    const argv = CLI_AUTH_CHECKS[cli];
+    if (!argv) return false;
+    try {
+      const out = execFileSync("/bin/zsh", ["-lc", '"$@"', "zsh", ...argv], { encoding: "utf8", timeout: 15_000, stdio: ["ignore", "pipe", "pipe"] });
+      return cli === "gcloud" ? Boolean(out.trim()) : true;
+    } catch { return false; }
+  });
+  const dotEnv = readText(join(project, ".env"));
+  const sharedEnv = readText(join(homedir(), ".agents", "secrets.env"));
+  const present = [];
+  const missingRequired = [];
+  const missingOptional = [];
+
+  for (const item of Array.isArray(manifest) ? manifest : []) {
+    if (!item || typeof item.name !== "string" || !item.name.trim()) continue;
+    const requiredFor = item.requiredFor ?? "build";
+    let ok = false;
+    if (item.kind === "env") {
+      const v = String(item.envVar ?? "").trim();
+      if (/^[A-Z_][A-Z0-9_]*$/.test(v)) {
+        ok = Boolean(String(env[v] ?? "").trim()) || envFileHasKey(dotEnv, v) || envFileHasKey(sharedEnv, v);
+      }
+    } else if (item.kind === "binary") {
+      const bin = String(item.binary ?? item.name).trim();
+      ok = /^[A-Za-z0-9._-]+$/.test(bin) && hasBin(bin);
+    } else if (item.kind === "cli_auth") {
+      const cli = String(item.cli ?? item.name).trim().toLowerCase();
+      ok = Object.hasOwn(CLI_AUTH_CHECKS, cli) && checkCli(cli);
+    } else {
+      const v = String(item.envVar ?? "").trim();
+      if (v && /^[A-Z_][A-Z0-9_]*$/.test(v)) {
+        ok = Boolean(String(env[v] ?? "").trim()) || envFileHasKey(dotEnv, v) || envFileHasKey(sharedEnv, v);
+      } else {
+        ok = false;
+      }
+    }
+    const entry = {
+      name: item.name.trim(),
+      kind: item.kind ?? "service",
+      envVar: item.envVar ?? null,
+      whereToGet: item.whereToGet ?? null,
+      requiredFor,
+      provisioner: item.provisioner ?? "user_locker",
+    };
+    if (ok) present.push(entry);
+    else if (requiredFor === "optional") missingOptional.push(entry);
+    else missingRequired.push(entry);
+  }
+  return { present, missingRequired, missingOptional };
+}

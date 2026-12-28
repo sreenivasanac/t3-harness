@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { pickModel, knownOut, outUntil, hitDetails, bucketsFor, candidatesFor, earliestReset, LIMIT_PATTERN } from "./model-limits.mjs";
+import { pickModel, knownOut, outUntil, hitDetails, bucketsFor, candidatesFor, earliestReset, effortOptionId, withEffort, LIMIT_PATTERN } from "./model-limits.mjs";
 
 const fallbacks = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../harness/fallbacks.json"), "utf8"));
 const NOW = Date.parse("2026-12-20T12:00:00Z");
@@ -168,4 +168,15 @@ test("a checker's stand-in comes from another vendor than the work it checks; th
   const p = pickModel({ primary: neon, role: "review", fallbacks, exclude: ["claude-opus-5-6"], t3Home, now: NOW });
   assert.equal(p.model.model, "gpt-6.3-astra");
   assert.deepEqual(pickModel({ primary: fable, role: "review2", fallbacks, exclude: ["claude-opus-5-6"], t3Home, now: NOW }).model, fable);
+});
+
+test("cursor (Grok Build) maps effort option id by model family", () => {
+  assert.equal(effortOptionId("cursor", "gpt-6.3-astra"), "reasoning");
+  assert.equal(effortOptionId("cursor", "claude-opus-5-6"), "reasoning_effort");
+  assert.deepEqual(withEffort({ instanceId: "cursor", model: "gpt-6.3-astra" }, "high"), {
+    instanceId: "cursor", model: "gpt-6.3-astra", options: [{ id: "reasoning", value: "high" }],
+  });
+  assert.deepEqual(withEffort({ instanceId: "cursor", model: "claude-opus-5-6" }, "medium"), {
+    instanceId: "cursor", model: "claude-opus-5-6", options: [{ id: "reasoning_effort", value: "medium" }],
+  });
 });

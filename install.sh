@@ -1,16 +1,27 @@
 #!/bin/sh
 # Installs the harness into T3 Code's folders.
-#   - the workflow file is replaced (the old one is kept beside it as harness.ts.bak-<date> if it differs, or as
-#     harness-v<N>.ts while runs that started on it are unfinished)
-#   - the frozen v5 workflow (harness-v5, for benchmarks) and its own prompts and presets are always replaced
+#   - the workflow file is replaced (replaced files go to ~/.t3/backups/install-<timestamp>/, keeping the 5 newest;
+#     an old version with unfinished runs stays beside the new one as harness-v<N>.ts until those runs end)
 #   - model profiles, harness presets and prompts are copied where you have none. One that differs from this repo's version is
-#     kept and listed; UPDATE=1 replaces those too, keeping each old file beside it as <file>.bak-<date>
+#     kept and listed; UPDATE=1 replaces those too, backing up old copies into ~/.t3/backups/install-<timestamp>/
 #   - the skill and the `t3-harness-console` command are linked, so `git pull` updates them
+#   - when Tailscale is available (and NO_TAILSCALE!=1), exposes the Console on HTTPS via `tailscale serve`
 set -eu
 REPO=$(cd "$(dirname "$0")" && pwd)
 T3_HOME="${T3CODE_HOME:-$HOME/.t3}"
 HARNESS_HOME="$T3_HOME/harness"
 BIN_DIR="${BIN_DIR:-$HOME/.local/bin}"
+CONSOLE_PORT="${HARNESS_CONSOLE_PORT:-4317}"
+STAMP=$(date +%Y%m%d-%H%M%S)
+BACKUP_DIR="$T3_HOME/backups/install-$STAMP"
+backed_up=0
+backup_file() {
+  mkdir -p "$BACKUP_DIR"
+  local rel="${1#$T3_HOME/}"
+  mkdir -p "$BACKUP_DIR/$(dirname "$rel")"
+  cp "$1" "$BACKUP_DIR/$rel"
+  backed_up=1
+}
 if [ -d "$HOME/.agents/skills" ]; then SKILLS="$HOME/.agents/skills"; else SKILLS="$HOME/.claude/skills"; fi
 
 mkdir -p "$T3_HOME/workflows" "$HARNESS_HOME/models" "$HARNESS_HOME/harnesses" "$HARNESS_HOME/prompts" "$BIN_DIR" "$SKILLS"
@@ -44,16 +55,11 @@ if [ -f "$target" ] && ! cmp -s "$target" "$REPO/workflow/harness.ts"; then
     mv "$target" "$T3_HOME/workflows/harness-v$old_version.ts"
     echo "kept       version $old_version as harness-v$old_version.ts for $open_runs unfinished run(s)"
   else
-    cp "$target" "$target.bak-$(date +%Y%m%d-%H%M%S)"
+    backup_file "$target"
   fi
 fi
 cp "$REPO/workflow/harness.ts" "$target"
 echo "workflow   $target"
-# Harness v5, frozen as its own workflow for before/after benchmarks; it reads only its own snapshot.
-mkdir -p "$HARNESS_HOME/v5"
-cp -R "$REPO/harness/v5/." "$HARNESS_HOME/v5/"
-cp "$REPO/workflow/harness-bench-v5.ts" "$T3_HOME/workflows/harness-bench-v5.ts"
-echo "workflow   $T3_HOME/workflows/harness-bench-v5.ts (harness-v5, frozen)"
 
 differs=0
 for kind in models harnesses prompts; do
@@ -61,7 +67,7 @@ for kind in models harnesses prompts; do
     dest="$HARNESS_HOME/$kind/$(basename "$f")"
     if [ ! -e "$dest" ]; then cp "$f" "$dest"; echo "added      $dest"
     elif cmp -s "$f" "$dest"; then :
-    elif [ "${UPDATE:-0}" = "1" ]; then cp "$dest" "$dest.bak-$(date +%Y%m%d-%H%M%S)"; cp "$f" "$dest"; echo "updated    $dest"
+    elif [ "${UPDATE:-0}" = "1" ]; then backup_file "$dest"; cp "$f" "$dest"; echo "updated    $dest"
     else echo "differs    $dest (yours is kept; UPDATE=1 ./install.sh replaces it and keeps a backup)"; differs=1
     fi
   done
@@ -74,8 +80,14 @@ if [ -e "$dest" ]; then echo "kept       $dest"; else cp "$REPO/harness/worktree
 dest="$HARNESS_HOME/fallbacks.json"
 if [ ! -e "$dest" ]; then cp "$REPO/harness/fallbacks.json" "$dest"; echo "added      $dest"
 elif cmp -s "$REPO/harness/fallbacks.json" "$dest"; then :
-elif [ "${UPDATE:-0}" = "1" ]; then cp "$dest" "$dest.bak-$(date +%Y%m%d-%H%M%S)"; cp "$REPO/harness/fallbacks.json" "$dest"; echo "updated    $dest"
+elif [ "${UPDATE:-0}" = "1" ]; then backup_file "$dest"; cp "$REPO/harness/fallbacks.json" "$dest"; echo "updated    $dest"
 else echo "differs    $dest (yours is kept; UPDATE=1 ./install.sh replaces it and keeps a backup)"; differs=1
+fi
+
+# Keep only the 5 newest install backup directories.
+if [ "$backed_up" = "1" ]; then
+  echo "backup     $BACKUP_DIR"
+  ls -1dt "$T3_HOME/backups"/install-* 2>/dev/null | tail -n +6 | while IFS= read -r old; do rm -rf "$old"; done
 fi
 
 # The helpers the harness and the limit watchdog share. T3 Code loads an imported module once per path, so the
@@ -106,6 +118,16 @@ command -v plannotator >/dev/null 2>&1 || echo "note: plannotator was not found;
 [ "$differs" = "1" ] && echo "note: a new version of the workflow may need the newer prompts and presets listed as 'differs' above."
 echo "Done. Run: t3-harness-console"
 
+CONSOLE_URL=""
+if [ "${NO_TAILSCALE:-0}" != "1" ] && command -v tailscale >/dev/null 2>&1; then
+  TS_DNS=$(tailscale status --json 2>/dev/null | node -e 'try{const j=JSON.parse(require("fs").readFileSync(0,"utf8"));const d=(j?.Self?.DNSName||"").replace(/\.$/,"");if(d)console.log(d);}catch{}' || true)
+  if [ -n "$TS_DNS" ]; then
+    CONSOLE_URL="https://$TS_DNS:$CONSOLE_PORT"
+    printf '%s\n' "$CONSOLE_URL" > "$HARNESS_HOME/console-url"
+    tailscale serve --bg --https="$CONSOLE_PORT" "http://127.0.0.1:$CONSOLE_PORT" >/dev/null 2>&1 && echo "tailscale  $CONSOLE_URL" || echo "note: tailscale serve failed for port $CONSOLE_PORT"
+  fi
+fi
+
 # ---- Harness Console as a login service (macOS) ----
 # Keeps the Console running across sleep, logout and crashes, so open Plannotator reviews come back (C1).
 # Idempotent: the plist is rewritten and the service reloaded on every install. NO_LAUNCHD=1 skips it.
@@ -120,6 +142,10 @@ if [ "$(uname)" = "Darwin" ] && [ "${NO_LAUNCHD:-0}" != "1" ]; then
     mkdir -p "$HOME/Library/LaunchAgents"
     # launchd starts with a bare PATH: give it the folders of t3, plannotator, Homebrew and this node.
     SERVICE_PATH="$BIN_DIR:$HOME/.local/bin:/opt/homebrew/bin:$(dirname "$NODE_BIN"):/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    URL_XML=""
+    if [ -n "$CONSOLE_URL" ]; then
+      URL_XML="    <key>HARNESS_CONSOLE_URL</key><string>$CONSOLE_URL</string>"
+    fi
     cat > "$PLIST" <<PLIST_EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -133,6 +159,7 @@ if [ "$(uname)" = "Darwin" ] && [ "${NO_LAUNCHD:-0}" != "1" ]; then
     <key>PATH</key><string>$SERVICE_PATH</string>
     <key>HARNESS_CONSOLE_SERVICE</key><string>1</string>
     <key>T3CODE_HOME</key><string>$T3_HOME</string>
+$URL_XML
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
