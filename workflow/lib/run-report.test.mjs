@@ -29,10 +29,14 @@ test("redactSecrets and buildReflectDigest redact keys, deduplicate failures, an
   const shortPw = "SmallSecret!";
   const jsonSecret = "my-json-secret-value-987654";
   const authCfg = "eyJhdXRocyI6e319";
+  const dockerAuthCred = "dXNlcjpwYXNz";
+  const dockerAuthJson = `{"auths":{"registry.example":{"auth":"${dockerAuthCred}"}}}`;
   assert.equal(redactSecrets(`token ${key}`).includes("Ab3"), false);
   assert.equal(redactSecrets(`PASSWORD=${shortPw}`).includes(shortPw), false);
   assert.equal(redactSecrets(`{"API_KEY":"${jsonSecret}"}`).includes(jsonSecret), false);
   assert.equal(redactSecrets(`DOCKER_AUTH_CONFIG=${authCfg}`).includes(authCfg), false);
+  assert.equal(redactSecrets(`DOCKER_AUTH_CONFIG='${dockerAuthJson}'`).includes(dockerAuthCred), false);
+  assert.equal(redactSecrets(`DOCKER_AUTH_CONFIG=${dockerAuthJson}`).includes(dockerAuthCred), false);
   assert.equal(redactSecrets("PASSWORD=none"), "PASSWORD=none");
   assert.equal(redactSecrets("DOCKER_AUTH_CONFIG=none"), "DOCKER_AUTH_CONFIG=none");
   const steps = [
@@ -48,11 +52,13 @@ test("redactSecrets and buildReflectDigest redact keys, deduplicate failures, an
       { tool: "bash", output: `Failed with PASSWORD=${shortPw}` },
       { tool: "bash", output: `Response {"API_KEY":"${jsonSecret}"}` },
       { tool: "bash", output: `DOCKER_AUTH_CONFIG=${authCfg}` },
+      { tool: "bash", output: `DOCKER_AUTH_CONFIG='${dockerAuthJson}'` },
+      { tool: "bash", output: `DOCKER_AUTH_CONFIG=${dockerAuthJson}` },
       { tool: "bash", output: "Error at /tmp/b/456 using other" },
     ] : []),
     harness: "full",
     projectName: "demo",
-    results: `Key was ${key} PASSWORD=${shortPw} {"API_KEY":"${jsonSecret}"} ${"x".repeat(10000)}`,
+    results: `Key was ${key} PASSWORD=${shortPw} {"API_KEY":"${jsonSecret}"} DOCKER_AUTH_CONFIG='${dockerAuthJson}' DOCKER_AUTH_CONFIG=${dockerAuthJson} ${"x".repeat(10000)}`,
     dismissedText: "- old declined idea",
     prUrl: "https://github.com/o/r/pull/1",
     merged: true,
@@ -62,6 +68,7 @@ test("redactSecrets and buildReflectDigest redact keys, deduplicate failures, an
   assert.equal(digest.includes(shortPw), false);
   assert.equal(digest.includes(jsonSecret), false);
   assert.equal(digest.includes(authCfg), false);
+  assert.equal(digest.includes(dockerAuthCred), false);
   assert.match(digest, /\[redacted key\]/);
   assert.match(digest, /review-1~2/);
   assert.match(digest, /old declined idea/);

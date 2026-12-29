@@ -530,8 +530,8 @@ export function detectZeroTestsRun(command, output) {
   const text = String(output ?? "");
   if (!text.trim()) return false;
   const isPkgTest = /\b(?:pnpm|npm)\s+(?:run\s+)?test(?::[\w-]+)?\b/i.test(cmd);
-  if ((/\bpytest\b/i.test(cmd) || isPkgTest) && /(collected 0 items|no tests ran)/i.test(text)) return true;
-  if ((/\bnode\s+--test\b/i.test(cmd) || isPkgTest) && (/^\s*(?:ℹ|#)\s+tests\s+0\s*$/m.test(text) || (/^\s*(?:ℹ|#)\s+pass\s+0\s*$/m.test(text) && /^\s*(?:ℹ|#)\s+fail\s+0\s*$/m.test(text)))) return true;
+  if ((/\bpytest\b/i.test(cmd) || isPkgTest) && /(collected 0 items|no tests ran)/i.test(text) && !/\b[1-9]\d*\s+(?:passed|failed)\b/i.test(text)) return true;
+  if ((/\bnode\s+--test\b/i.test(cmd) || isPkgTest) && (/^\s*(?:ℹ|#)\s+tests\s+0\s*$/m.test(text) || (/^\s*(?:ℹ|#)\s+pass\s+0\s*$/m.test(text) && /^\s*(?:ℹ|#)\s+fail\s+0\s*$/m.test(text))) && !/^\s*(?:ℹ|#)\s+(?:pass|fail)\s+[1-9]\d*\s*$/m.test(text)) return true;
   if ((/\bmocha\b/i.test(cmd) || isPkgTest) && /^\s*0\s+passing\b/m.test(text) && !/^\s*[1-9]\d*\s+(?:passing|failing)\b/m.test(text)) return true;
   if (/(No test files found|No tests found|\bTests:\s+0 total\b|\bTest Files\s+0\b)/i.test(text)) return true;
   if (/\bcargo\s+test\b/i.test(cmd) && /running 0 tests/i.test(text) && !/test result:\s*ok\.\s+[1-9]\d*\s+passed/i.test(text)) return true;

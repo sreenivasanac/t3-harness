@@ -398,11 +398,14 @@ test("detectZeroTestsRun catches zero-test green exits without flagging non-test
   assert.equal(detectZeroTestsRun("mocha", "  0 passing (1ms)\n  2 pending\n"), true);
   assert.equal(detectZeroTestsRun("mocha", "  2 passing (12ms)\n"), false);
   assert.equal(detectZeroTestsRun("npm test", "collected 0 items\nno tests ran in 0.01s"), true);
+  assert.equal(detectZeroTestsRun("npm test", "collected 0 items\n3 passed in 0.12s"), false);
   assert.equal(detectZeroTestsRun("npm test", "3 passed in 0.12s"), false);
   assert.equal(detectZeroTestsRun("pnpm test", "  0 passing (0ms)\n"), true);
   assert.equal(detectZeroTestsRun("pnpm test", "  3 passing (15ms)\n"), false);
   assert.equal(detectZeroTestsRun("node --test", "ℹ tests 2\nℹ pass 0\nℹ fail 0\nℹ skipped 2"), true);
   assert.equal(detectZeroTestsRun("node --test", "# tests 2\n# pass 0\n# fail 0\n# skipped 2"), true);
+  assert.equal(detectZeroTestsRun("npm test", "ℹ tests 1\nℹ pass 0\nℹ fail 0\nℹ skipped 1\nℹ tests 1\nℹ pass 1\nℹ fail 0"), false);
+  assert.equal(detectZeroTestsRun("npm test", "# tests 0\n# pass 0\n# fail 0\n# tests 2\n# pass 2\n# fail 0"), false);
   assert.equal(detectZeroTestsRun("pnpm test", "No test files found, exiting with code 0"), true);
   assert.equal(detectZeroTestsRun("pnpm run test:unit", "Test Files  0 passed\nTests  0 total"), true);
   assert.equal(detectZeroTestsRun("cargo test", "running 0 tests\ntest result: ok. 0 passed; 0 failed"), true);
