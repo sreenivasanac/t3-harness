@@ -1,5 +1,5 @@
 {
-  "description": "Gemini Neon only (2026-12-26): every role runs on gemini-4-neon (medium/high, no Opus 5.6 or Astra). Checkers run in fresh read-only threads and worktrees on gemini-4-neon.",
+  "description": "Gemini Neon only (v19): every role runs on gemini-4-neon (medium/high, no Opus 5.6 or Astra). Checkers run in fresh read-only threads and worktrees on gemini-4-neon.",
   "allowSameModelCheck": true,
   "roles": {
     "triage": { "instanceId": "antigravity", "model": "gemini-4-neon", "options": [{ "id": "thought_level", "value": "low" }] },
@@ -13,7 +13,7 @@
     "review2": { "instanceId": "antigravity", "model": "gemini-4-neon", "options": [{ "id": "thought_level", "value": "high" }] },
     "polish": { "instanceId": "antigravity", "model": "gemini-4-neon", "options": [{ "id": "thought_level", "value": "medium" }] },
     "test": { "instanceId": "antigravity", "model": "gemini-4-neon", "options": [{ "id": "thought_level", "value": "high" }] },
-    "risk": { "instanceId": "antigravity", "model": "gemini-4-neon", "options": [{ "id": "thought_level", "value": "medium" }] },
+    "risk": { "instanceId": "antigravity", "model": "gemini-4-neon", "options": [{ "id": "thought_level", "value": "high" }] },
     "memory": { "instanceId": "antigravity", "model": "gemini-4-neon", "options": [{ "id": "thought_level", "value": "medium" }] }
   },
   "runtimeModes": {
