@@ -1,4 +1,4 @@
-// Multi-model coding harness (v20):
+// Multi-model coding harness (v21):
 //   triage -> preflight -> explore -> clarify (playback + visuals) -> plan (8 sections + proofs + access manifest) -> decisions -> plan check -> mockups/options -> approval
 //   -> access-gate (upfront keys/CLIs/binaries) -> build (worktree, Karpathy rules + ZERO_RUN guard) -> simplify (opt-in / >=400 lines) -> deterministic checks
 //   -> cross-vendor review/fix loop (fresh fixer worktrees, max 2 rounds) -> out-of-scope fixes -> CodeRabbit -> UI polish (opt-in)
@@ -39,7 +39,7 @@ import { threadLimit, configureThread, notifyThread, workflowShow } from "./lib/
 import { addFindings, seriousComments, seriousInReviews } from "./lib/findings.mjs";
 import { runReport, buildReflectDigest } from "./lib/run-report.mjs";
 import { readQuietHours, quietAt, decision, decisionsList } from "./lib/owner-away.mjs";
-import { diffGrowthExceeded, parseServicesYaml, formatServicesNote, detectChecks, readinessWarnings, parseCodeRabbitOutput, formatMetricRow, checkAccessManifest, resolveArtifactLink, detectZeroTestsRun, shouldReflectRun, startRunCaffeinate, stopRunCaffeinate } from "./lib/guards.mjs";
+import { diffGrowthExceeded, parseServicesYaml, formatServicesNote, detectChecks, readinessWarnings, parseCodeRabbitOutput, formatMetricRow, checkAccessManifest, resolveArtifactLink, detectZeroTestsRun, shouldReflectRun, startRunCaffeinate, stopRunCaffeinate, isMissingScriptFailure, findIgnoredCheckCommands } from "./lib/guards.mjs";
 
 const { workflow, step, agent, ask, sleep, stop, title, tags, subject, store, pullRequests, within } = T3;
 
@@ -573,7 +573,7 @@ async function usageReport(runId, artifacts) {
     const raw = execFileSync("sqlite3", ["-readonly", "-json", T3_STATE_DB, `select payload_json from orchestration_v2_projection_provider_turns where thread_id = '${safe}'`], { encoding: "utf8", timeout: 30_000, maxBuffer: 64 * 1024 * 1024 });
     return raw.trim() ? JSON.parse(raw).map((r) => JSON.parse(r.payload_json)) : [];
   };
-  const { line, table, activeMinutes, agentSteps } = runReport({ run, steps, turnsOf });
+  const { line, table, activeMinutes, agentSteps } = runReport({ run, steps, turnsOf, threadModelOf: (tid) => threadModel(T3_HOME, tid) });
   const file = join(artifacts, REPORT_FILE);
   writeFileSync(file, `# Time and tokens of this run\n\n${line}.\n\n${table}\n`);
   return { line: `${line} (${file})`, file, activeMinutes, agentSteps };
@@ -602,7 +602,7 @@ async function writeReflectDigest({ runId, artifacts, harness, projectName, resu
   };
   const dismissedPath = join(AGENTS_HOME, "retro", "dismissed.md");
   const dismissedText = existsSync(dismissedPath) ? readFileSync(dismissedPath, "utf8") : "";
-  const body = buildReflectDigest({ run, steps, turnsOf, failedItemsOf, harness, projectName, results, dismissedText, prUrl, merged, deployedUrl });
+  const body = buildReflectDigest({ run, steps, turnsOf, threadModelOf: (tid) => threadModel(T3_HOME, tid), failedItemsOf, harness, projectName, results, dismissedText, prUrl, merged, deployedUrl });
   const digestPath = join(artifacts, "reflect-digest.md");
   writeFileSync(digestPath, `${body}\n`);
   return digestPath;
@@ -852,7 +852,7 @@ const LimitMark = Schema.Struct({ resetAt: Schema.String, seenAt: Schema.String 
 workflow(
   "harness",
   {
-    version: 20,
+    version: 21,
     payload: Schema.Struct({
       project: Schema.String,
       task: Schema.String,
@@ -1689,13 +1689,14 @@ workflow(
         return { ...res, changed: ff.changed, sha: ff.sha };
       });
     const unchecked = []; // fixes made in the last round of a loop, which nothing checked again
+    let activeChecks = [...setup.checks];
     let lastChecks = { ok: true, results: [], sha: null };
     const runChecks = (name) =>
       Effect.gen(function* () {
-        if (!setup.checks.length || branchProblem) return { ok: true, results: [], sha: null };
+        if (!activeChecks.length || branchProblem) return { ok: true, results: [], sha: null };
         const res = yield* step(name, { returns: ChecksOut }, Effect.promise(async () => {
           const sha = git(project, ["rev-parse", `refs/heads/${branch}`]);
-          const out = await runProjectChecks(build.value.worktreePath, setup.checks);
+          const out = await runProjectChecks(build.value.worktreePath, activeChecks);
           const afterSha = git(project, ["rev-parse", `refs/heads/${branch}`]);
           const clean = !git(build.value.worktreePath, ["status", "--porcelain"]);
           const same = clean && afterSha === sha;
@@ -1705,7 +1706,7 @@ workflow(
         return res;
       });
     const checksSummary = () =>
-      setup.checks.length === 0
+      activeChecks.length === 0
         ? "No deterministic checks are configured for this repo."
         : lastChecks.sha
           ? `Deterministic checks already ran on \`${lastChecks.sha.slice(0, 7)}\`: ${lastChecks.results.map((r) => `\`${r.command}\` (exit ${r.exitCode})`).join(", ")}.`
@@ -1737,7 +1738,30 @@ workflow(
       reworkEvents += 1;
       yield* fix("fix-checks-build", "deterministic checks failed after build", formatCheckFailures(checksRes));
       checksRes = yield* runChecks("checks-build-2");
-      if (!checksRes.ok) unchecked.push(...checksRes.results.filter((r) => r.exitCode !== 0).map((r) => `check failed: ${r.command} (exit ${r.exitCode})`));
+      if (!checksRes.ok) {
+        const failing = checksRes.results.filter((r) => r.exitCode !== 0);
+        const missingScriptCmds = failing.filter(isMissingScriptFailure).map((r) => r.command);
+        let droppedMissing = false;
+        if (missingScriptCmds.length > 0 && missingScriptCmds.length === failing.length && checksRes.sha) {
+          const said = yield* choose(
+            "checks-missing-script",
+            "setup",
+            `Drop missing base check(s) for this run? ${missingScriptCmds.join(", ")}`,
+            { missingChecks: missingScriptCmds, why: "All remaining check failures are missing package scripts on this branch." },
+            [
+              { value: "Keep failing (do not drop)", description: "Recommended. Keep base-branch checks enforced; you can override at merge.", recommended: true },
+              { value: "Drop missing check(s) for this run", description: `Remove ${missingScriptCmds.join(", ")} from active checks for this run only (for greenfield rewrites).` },
+            ],
+          );
+          if (said?.choice === "Drop missing check(s) for this run") {
+            activeChecks = activeChecks.filter((c) => !missingScriptCmds.includes(c));
+            notRun.push(`checks dropped by owner: ${missingScriptCmds.join(", ")}`);
+            lastChecks = { ok: true, results: checksRes.results.filter((r) => activeChecks.includes(r.command)), sha: checksRes.sha };
+            droppedMissing = true;
+          }
+        }
+        if (!droppedMissing) unchecked.push(...failing.map((r) => `check failed: ${r.command} (exit ${r.exitCode})`));
+      }
     }
 
     // 4. Cross-vendor review, each round in a fresh worktree of the build branch. Every round's real findings
@@ -1788,7 +1812,23 @@ workflow(
             if (said && ["Fix now", "Ignore", "Save for a new run", SETUP_SKIP].includes(said.choice)) choice = said.choice;
           }
           if (choice === "Fix now") fixNow.push(item);
-          else if (choice === "Ignore") ignoredItems.push(item);
+          else if (choice === "Ignore") {
+            ignoredItems.push(item);
+            const dropped = findIgnoredCheckCommands(activeChecks, item);
+            if (dropped.length > 0) {
+              activeChecks = activeChecks.filter((c) => !dropped.includes(c));
+              notRun.push(`checks dropped by owner (ignored in ${prefix}): ${dropped.join(", ")}`);
+              for (let j = unchecked.length - 1; j >= 0; j--) {
+                if (/^(?:final )?check failed\b/.test(unchecked[j]) && dropped.some((cmd) => unchecked[j].includes(`: ${cmd} (exit `))) {
+                  unchecked.splice(j, 1);
+                }
+              }
+              const kept = lastChecks.results.filter((r) => activeChecks.includes(r.command));
+              if (lastChecks.sha && kept.every((r) => r.exitCode === 0)) {
+                lastChecks = { ok: true, results: kept, sha: lastChecks.sha };
+              }
+            }
+          }
           else if (choice === "Save for a new run") savedItems.push(item);
           else if (choice !== SETUP_SKIP && !choice.startsWith(SETUP_DONE)) fixNow.push({ ...item, why: `${item.why}\nThe owner chose: ${choice}` });
           scopeLog.push(`- ${item.summary}${item.file ? ` (${item.file})` : ""}: ${isClear(item) ? "fixed without asking (clear fix)" : choice}`);
@@ -1805,11 +1845,11 @@ workflow(
     // Effective risk (planner rating): low gets one round; high gets two vendors each round.
     const reviewRounds = effectivePlanRisk === "low" ? Math.min(1, cfg.limits.reviewRounds) : cfg.limits.reviewRounds;
     let prevReviewSha = branchProblem ? setup.baseRef : yield* step("review-sha-0", { returns: Schema.String }, Effect.sync(() => git(project, ["rev-parse", `refs/heads/${branch}`])));
-    const reviewer = (name, role, r) =>
+    const reviewer = (name, role, r, suffix = "") =>
       must(name, {
         ...newThread(role),
         brief: brief("review", {
-          ...planVars, round: r, branch, previous, known: knownScope(),
+          ...planVars, round: r, checker: suffix, branch, previous, known: knownScope(),
           checks_summary: checksSummary(),
           round_scope: r >= 2
             ? `Round ${r} focus: first verify round ${r - 1}'s findings against the code, then review ONLY the new diff since round ${r - 1} (\`git diff ${prevReviewSha}...HEAD\`) for regressions. Do not re-open unchanged lines from round 1 unless a new bug was introduced.`
@@ -1826,7 +1866,7 @@ workflow(
         : yield* step(`review-head-${r}`, { returns: Schema.String }, Effect.sync(() => git(project, ["rev-parse", `refs/heads/${branch}`])));
       // A second reviewer only counts when it runs on another provider account than the first.
       if (effectivePlanRisk === "high" && roleOf("review2")?.instanceId !== roleOf("review")?.instanceId) {
-        const [a, b] = yield* Effect.all([reviewer(`review-${r}`, "review", r), reviewer(`review-${r}-b`, "review2", r)], { concurrency: 2 });
+        const [a, b] = yield* Effect.all([reviewer(`review-${r}`, "review", r, ""), reviewer(`review-${r}-b`, "review2", r, "-b")], { concurrency: 2 });
         yield* guardReadOnly(`review-${r}`, a.value.worktree);
         yield* guardReadOnly(`review-${r}-b`, b.value.worktree);
         review = {
@@ -1838,7 +1878,7 @@ workflow(
           },
         };
       } else {
-        review = yield* reviewer(`review-${r}`, "review", r);
+        review = yield* reviewer(`review-${r}`, "review", r, "");
         yield* guardReadOnly(`review-${r}`, review.value.worktree);
       }
       const outside = review.value.outOfScope ?? [];
@@ -1969,7 +2009,7 @@ workflow(
     if (!branchProblem) {
       const headNow = yield* step("head-before-pr", { returns: Schema.String }, Effect.sync(() => git(project, ["rev-parse", `refs/heads/${branch}`])));
       mergeTargetSha = headNow;
-      if (setup.checks.length > 0) {
+      if (activeChecks.length > 0) {
         if (lastChecks.sha !== headNow || !lastChecks.ok) yield* runChecks("checks-final");
         if (lastChecks.ok && lastChecks.sha === headNow) verifiedSha = headNow;
         else {
@@ -1981,7 +2021,7 @@ workflow(
         verifiedSha = headNow;
       }
     }
-    const checksStatus = setup.checks.length === 0
+    const checksStatus = activeChecks.length === 0
       ? "none configured"
       : lastChecks.sha
         ? `${lastChecks.ok ? "passed" : "failed"} at ${lastChecks.sha.slice(0, 7)}`

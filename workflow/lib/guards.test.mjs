@@ -10,6 +10,7 @@ import {
   parseCodeRabbitOutput, formatMetricRow, checkAccessManifest, resolveArtifactLink,
   detectZeroTestsRun, shouldReflectRun,
   startRunCaffeinate, stopRunCaffeinate, reconcileRunCaffeinate, shouldDropOutboxEntry,
+  isMissingScriptFailure, findIgnoredCheckCommands,
 } from "./guards.mjs";
 
 test("diffGrowthExceeded catches runaway fix rounds without penalizing small diffs", () => {
@@ -545,4 +546,31 @@ test("shouldDropOutboxEntry drops resolved ask/pause notices while respecting gr
   // Never drops ended or resume notices.
   assert.equal(shouldDropOutboxEntry({ kind: "ended", runId: "abc123", text: "Harness run abc123 ended" }, { openQuestions: [], pausedRunIds: new Set(), now }).drop, false);
   assert.equal(shouldDropOutboxEntry({ kind: "resume", runId: "abc123", text: "Harness run abc123 resumed" }, { openQuestions: [], pausedRunIds: new Set(), now }).drop, false);
+});
+
+test("isMissingScriptFailure detects missing npm/pnpm scripts only on non-zero exits", () => {
+  assert.equal(isMissingScriptFailure({ exitCode: 1, output: "ERR_PNPM_NO_SCRIPT Missing script: test:ext" }), true);
+  assert.equal(isMissingScriptFailure({ exitCode: 1, output: 'npm error Missing script: "test:unit"' }), true);
+  assert.equal(isMissingScriptFailure({ exitCode: 1, output: "AssertionError: expected 1 to equal 2" }), false);
+  assert.equal(isMissingScriptFailure({ exitCode: 0, output: "ERR_PNPM_NO_SCRIPT" }), false);
+});
+
+test("findIgnoredCheckCommands matches exact commands and namespaced scripts without false positives", () => {
+  const active = ["pnpm run typecheck", "pnpm run test", "pnpm run test:ext", "cd backend && uv run pytest"];
+  assert.deepEqual(
+    findIgnoredCheckCommands(active, { summary: "Missing script test:ext in package.json", why: "Deferred to Phase 3" }),
+    ["pnpm run test:ext"],
+  );
+  assert.deepEqual(
+    findIgnoredCheckCommands(active, { summary: "Drop stale check pnpm run test:ext", why: "Not part of this phase" }),
+    ["pnpm run test:ext"],
+  );
+  assert.deepEqual(
+    findIgnoredCheckCommands(active, { summary: "Flaky unit test in sidebar", why: "Unrelated test failure" }),
+    [],
+  );
+  assert.deepEqual(
+    findIgnoredCheckCommands(active, { summary: "Ignore pnpm run typecheck and cd backend && uv run pytest", why: "" }),
+    ["pnpm run typecheck", "cd backend && uv run pytest"],
+  );
 });

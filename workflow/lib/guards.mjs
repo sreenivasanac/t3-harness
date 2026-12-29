@@ -667,3 +667,35 @@ export function shouldDropOutboxEntry(entry, state = {}) {
   }
   return { drop: false, defer: false, reason: "" };
 }
+
+// ---- Stale base-branch check helpers (used only with explicit owner approval) ----
+const MISSING_SCRIPT_RE = /ERR_PNPM_NO_SCRIPT|\bMissing script:\s*"?[\w:-]+"?/i;
+const SCRIPT_CTX_RE = /\b(?:script|check|missing|package\.json|ERR_PNPM_NO_SCRIPT)\b/i;
+const NAMESPACED_PKG_CHECK_RE = /^(?:pnpm|npm)\s+(?:run\s+)?([A-Za-z0-9_-]+:[A-Za-z0-9_:-]+)$/i;
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const hasCheckToken = (text, token) =>
+  new RegExp(`(?<![A-Za-z0-9_:-])${escapeRe(token)}(?![A-Za-z0-9_:-])`, "i").test(text);
+
+export function isMissingScriptFailure(result) {
+  return Boolean(result && result.exitCode !== 0 && MISSING_SCRIPT_RE.test(String(result.output ?? "")));
+}
+
+export function findIgnoredCheckCommands(activeChecks = [], item = {}) {
+  const haystack = `${item?.summary ?? ""}\n${item?.why ?? ""}`;
+  if (!haystack.trim()) return [];
+  const hasScriptCtx = SCRIPT_CTX_RE.test(haystack);
+  const matched = [];
+  for (const raw of Array.isArray(activeChecks) ? activeChecks : []) {
+    const cmd = String(raw ?? "").trim();
+    if (!cmd || matched.includes(cmd)) continue;
+    if (hasCheckToken(haystack, cmd)) {
+      matched.push(cmd);
+      continue;
+    }
+    const ns = NAMESPACED_PKG_CHECK_RE.exec(cmd);
+    if (ns && hasScriptCtx && hasCheckToken(haystack, ns[1])) {
+      matched.push(cmd);
+    }
+  }
+  return matched;
+}
