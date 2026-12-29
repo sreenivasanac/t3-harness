@@ -673,8 +673,8 @@ const MISSING_SCRIPT_RE = /ERR_PNPM_NO_SCRIPT|\bMissing script:\s*"?[\w:-]+"?/i;
 const SCRIPT_CTX_RE = /\b(?:script|check|missing|package\.json|ERR_PNPM_NO_SCRIPT)\b/i;
 const NAMESPACED_PKG_CHECK_RE = /^(?:pnpm|npm)\s+(?:run\s+)?([A-Za-z0-9_-]+:[A-Za-z0-9_:-]+)$/i;
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const hasCheckToken = (text, token) =>
-  new RegExp(`(?<![A-Za-z0-9_:-])${escapeRe(token)}(?![A-Za-z0-9_:-])`, "i").test(text);
+const checkTokenRe = (token, flags = "i") =>
+  new RegExp(`(?<![A-Za-z0-9_:-])${escapeRe(token)}(?![A-Za-z0-9_:-])`, flags);
 
 export function isMissingScriptFailure(result) {
   return Boolean(result && result.exitCode !== 0 && MISSING_SCRIPT_RE.test(String(result.output ?? "")));
@@ -683,19 +683,31 @@ export function isMissingScriptFailure(result) {
 export function findIgnoredCheckCommands(activeChecks = [], item = {}) {
   const haystack = `${item?.summary ?? ""}\n${item?.why ?? ""}`;
   if (!haystack.trim()) return [];
-  const hasScriptCtx = SCRIPT_CTX_RE.test(haystack);
-  const matched = [];
+  const unique = [];
   for (const raw of Array.isArray(activeChecks) ? activeChecks : []) {
     const cmd = String(raw ?? "").trim();
-    if (!cmd || matched.includes(cmd)) continue;
-    if (hasCheckToken(haystack, cmd)) {
-      matched.push(cmd);
-      continue;
-    }
-    const ns = NAMESPACED_PKG_CHECK_RE.exec(cmd);
-    if (ns && hasScriptCtx && hasCheckToken(haystack, ns[1])) {
-      matched.push(cmd);
+    if (cmd && !unique.includes(cmd)) unique.push(cmd);
+  }
+  const matched = new Set();
+  // Match complete commands longest-first and mask matched spans so a prefixed command
+  // (e.g. `cd frontend; pnpm run test:ext`) never also matches a shorter root command.
+  let remaining = haystack;
+  for (const cmd of [...unique].sort((a, b) => b.length - a.length)) {
+    const re = checkTokenRe(cmd, "gi");
+    if (re.test(remaining)) {
+      matched.add(cmd);
+      remaining = remaining.replace(re, "\0");
     }
   }
-  return matched;
+  const hasScriptCtx = SCRIPT_CTX_RE.test(haystack);
+  if (hasScriptCtx) {
+    for (const cmd of unique) {
+      if (matched.has(cmd)) continue;
+      const ns = NAMESPACED_PKG_CHECK_RE.exec(cmd);
+      if (ns && checkTokenRe(ns[1], "i").test(remaining)) {
+        matched.add(cmd);
+      }
+    }
+  }
+  return unique.filter((cmd) => matched.has(cmd));
 }

@@ -1288,9 +1288,9 @@ workflow(
           const picked = own?.choice ?? (options.find((o) => o.recommended) ?? options[0]).value;
           const why = Array.isArray(data.why) ? data.why.join("; ") : data.why;
           yield* decided({ question: titleText, why, step: name, by, time, picked, note: own?.note, options: options.map((o) => ({ label: o.value, description: o.description })) });
-          return { choice: picked, text: "" };
+          return { choice: picked, text: "", auto: true };
         }
-        return Option.isNone(answer) ? null : { choice: answer.value.choice, text: answer.value.reason ?? "" };
+        return Option.isNone(answer) ? null : { choice: answer.value.choice, text: answer.value.reason ?? "", auto: false };
       });
     // 0. Triage: a cheap model sorts the task into a type and picks the preset (and stages to drop) it needs.
     // One card shows the pick; autopilot and away mode accept it. Skipped when the run or project names a harness.
@@ -1805,27 +1805,31 @@ workflow(
         const fixNow = [];
         for (const [i, item] of items.entries()) {
           let choice;
+          let autoDecided = false;
           if (isClear(item)) choice = "Fix now";
           else {
             const said = yield* choose(`${prefix}-${i + 1}`, "scope", titleOf(item), { why: item.why, file: item.file ?? null }, choicesFor(item), { told });
+            autoDecided = Boolean(said?.auto);
             choice = said ? `${said.choice}${said.text ? `: ${said.text}` : ""}` : "Save for a new run";
             if (said && ["Fix now", "Ignore", "Save for a new run", SETUP_SKIP].includes(said.choice)) choice = said.choice;
           }
           if (choice === "Fix now") fixNow.push(item);
           else if (choice === "Ignore") {
             ignoredItems.push(item);
-            const dropped = findIgnoredCheckCommands(activeChecks, item);
-            if (dropped.length > 0) {
-              activeChecks = activeChecks.filter((c) => !dropped.includes(c));
-              notRun.push(`checks dropped by owner (ignored in ${prefix}): ${dropped.join(", ")}`);
-              for (let j = unchecked.length - 1; j >= 0; j--) {
-                if (/^(?:final )?check failed\b/.test(unchecked[j]) && dropped.some((cmd) => unchecked[j].includes(`: ${cmd} (exit `))) {
-                  unchecked.splice(j, 1);
+            if (!autoDecided) {
+              const dropped = findIgnoredCheckCommands(activeChecks, item);
+              if (dropped.length > 0) {
+                activeChecks = activeChecks.filter((c) => !dropped.includes(c));
+                notRun.push(`checks dropped by owner (ignored in ${prefix}): ${dropped.join(", ")}`);
+                for (let j = unchecked.length - 1; j >= 0; j--) {
+                  if (/^(?:final )?check failed\b/.test(unchecked[j]) && dropped.some((cmd) => unchecked[j].includes(`: ${cmd} (exit `))) {
+                    unchecked.splice(j, 1);
+                  }
                 }
-              }
-              const kept = lastChecks.results.filter((r) => activeChecks.includes(r.command));
-              if (lastChecks.sha && kept.every((r) => r.exitCode === 0)) {
-                lastChecks = { ok: true, results: kept, sha: lastChecks.sha };
+                const kept = lastChecks.results.filter((r) => activeChecks.includes(r.command));
+                if (lastChecks.sha && kept.every((r) => r.exitCode === 0)) {
+                  lastChecks = { ok: true, results: kept, sha: lastChecks.sha };
+                }
               }
             }
           }

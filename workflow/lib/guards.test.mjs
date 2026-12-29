@@ -573,4 +573,12 @@ test("findIgnoredCheckCommands matches exact commands and namespaced scripts wit
     findIgnoredCheckCommands(active, { summary: "Ignore pnpm run typecheck and cd backend && uv run pytest", why: "" }),
     ["pnpm run typecheck", "cd backend && uv run pytest"],
   );
+  // Longer prefixed command must not also match the shorter root command or its alias.
+  assert.deepEqual(
+    findIgnoredCheckCommands(
+      ["pnpm run test:ext", "cd frontend; pnpm run test:ext"],
+      { summary: "Ignore check cd frontend; pnpm run test:ext", why: "Missing script" },
+    ),
+    ["cd frontend; pnpm run test:ext"],
+  );
 });
