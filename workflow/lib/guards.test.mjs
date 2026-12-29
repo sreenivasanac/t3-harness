@@ -9,6 +9,7 @@ import {
   parseServicesYaml, formatServicesNote, detectChecks, readinessWarnings,
   parseCodeRabbitOutput, formatMetricRow, checkAccessManifest, resolveArtifactLink,
   detectZeroTestsRun, shouldReflectRun,
+  startRunCaffeinate, stopRunCaffeinate, reconcileRunCaffeinate, shouldDropOutboxEntry,
 } from "./guards.mjs";
 
 test("diffGrowthExceeded catches runaway fix rounds without penalizing small diffs", () => {
@@ -430,4 +431,110 @@ test("shouldReflectRun enforces the balanced full-preset gate unless forced", ()
   assert.equal(shouldReflectRun({ harness: "full", activeMinutes: 10, agentSteps: 8 }).run, true);
   assert.equal(shouldReflectRun({ harness: "full", activeMinutes: 10, agentSteps: 5, reworkEvents: 2, diffLines: 150 }).run, true);
   assert.equal(shouldReflectRun({ harness: "quick", activeMinutes: 2, agentSteps: 1, force: true }).run, true);
+});
+
+test("checkAccessManifest ignores requiredFor deploy when deployEnabled is false", () => {
+  const manifest = [
+    { name: "Build API Key", kind: "env", envVar: "BUILD_KEY", requiredFor: "build" },
+    { name: "Test CLI", kind: "cli_auth", cli: "gh", requiredFor: "test" },
+    { name: "Prod Password Hash", kind: "env", envVar: "PROD_HASH", requiredFor: "deploy" },
+    { name: "Optional Key", kind: "env", envVar: "OPT_KEY", requiredFor: "optional" },
+  ];
+  const noDeploy = checkAccessManifest("/tmp/fake-proj", manifest, {
+    deployEnabled: false,
+    env: {},
+    readText: () => "",
+    checkCli: () => true,
+  });
+  assert.deepEqual(noDeploy.missingRequired.map((x) => x.name), ["Build API Key"]);
+  assert.deepEqual(noDeploy.present.map((x) => x.name), ["Test CLI"]);
+  assert.deepEqual(noDeploy.missingOptional.map((x) => x.name), ["Optional Key"]);
+
+  const withDeploy = checkAccessManifest("/tmp/fake-proj", manifest, {
+    env: {},
+    readText: () => "",
+    checkCli: () => true,
+  });
+  assert.deepEqual(withDeploy.missingRequired.map((x) => x.name), ["Build API Key", "Prod Password Hash"]);
+});
+
+test("caffeinate lifecycle helpers guard platform, runId, PID reuse, and reconcile ended runs", () => {
+  const dir = mkdtempSync(join(tmpdir(), "guards-caf-"));
+  try {
+    const spawned = [];
+    const killed = [];
+    const alive = new Set();
+    let nextPid = 4200;
+    const opts = {
+      platform: "darwin",
+      serverPid: 999,
+      hasBin: () => true,
+      isCaffeinatePid: (p) => alive.has(p),
+      killPid: (p) => { killed.push(p); alive.delete(p); },
+      spawn: (bin, args, spawnOpts) => {
+        const pid = nextPid++;
+        alive.add(pid);
+        spawned.push({ bin, args, spawnOpts, pid });
+        return { pid, unref() {} };
+      },
+    };
+
+    assert.equal(startRunCaffeinate(dir, "run-1", { ...opts, platform: "linux" }), null);
+    assert.equal(startRunCaffeinate(dir, "../escape", opts), null);
+    assert.equal(stopRunCaffeinate(dir, "../escape", opts), false);
+    assert.equal(spawned.length, 0);
+
+    const pid1 = startRunCaffeinate(dir, "run-1", opts);
+    assert.equal(pid1, 4200);
+    assert.deepEqual(spawned[0].args, ["-ims", "-w", "999"]);
+    // Idempotent reuse when same serverPid and live caffeinate pid.
+    assert.equal(startRunCaffeinate(dir, "run-1", opts), 4200);
+    assert.equal(spawned.length, 1);
+
+    // Reconcile stops ended/question-waiting run-1 and starts awake run-2.
+    reconcileRunCaffeinate(dir, new Set(["run-2"]), opts);
+    assert.deepEqual(killed, [4200]);
+    assert.equal(spawned.length, 2);
+
+    // PID-reuse guard: non-caffeinate PID is never killed when marker is removed.
+    writeFileSync(join(dir, "caffeinate", "run-stale.json"), JSON.stringify({ pid: 5555, serverPid: 999 }));
+    assert.equal(stopRunCaffeinate(dir, "run-stale", opts), true);
+    assert.deepEqual(killed, [4200]);
+
+    assert.equal(stopRunCaffeinate(dir, "run-2", opts), true);
+    assert.deepEqual(killed, [4200, 4201]);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("shouldDropOutboxEntry drops resolved ask/pause notices while respecting grace period and CLI errors", () => {
+  const now = Date.parse("2026-12-29T21:00:00Z");
+  const recent = "2026-12-29T20:59:45Z"; // 15s ago
+  const old = "2026-12-29T20:58:00Z"; // 120s ago
+  const openQuestions = [
+    { runId: "abc123", name: "clarify-1" },
+    { runId: "abc123", name: "access-gate-ask-1" },
+  ];
+
+  // Open wait and waitPrefix stay queued.
+  assert.equal(shouldDropOutboxEntry({ kind: "ask", runId: "abc123", wait: "access-gate-ask-1", queuedAt: old }, { openQuestions, now }).drop, false);
+  assert.equal(shouldDropOutboxEntry({ kind: "ask", runId: "abc123", waitPrefix: "clarify", queuedAt: old }, { openQuestions, now }).drop, false);
+
+  // Resolved wait drops after grace window, defers inside grace window.
+  assert.equal(shouldDropOutboxEntry({ kind: "ask", runId: "abc123", wait: "scope-2", queuedAt: old }, { openQuestions, now }).drop, true);
+  assert.equal(shouldDropOutboxEntry({ kind: "ask", runId: "abc123", wait: "scope-2", queuedAt: recent }, { openQuestions, now }).defer, true);
+  assert.equal(shouldDropOutboxEntry({ kind: "ask", runId: "abc123", waitPrefix: "decide-v1-a-r1", queuedAt: old }, { openQuestions, now }).drop, true);
+
+  // Legacy ask and pause messages inferred from text.
+  assert.equal(shouldDropOutboxEntry({ text: "Harness run deadbeef is waiting for the owner: \"Merge?\"" }, { openQuestions, now }).drop, true);
+  assert.equal(shouldDropOutboxEntry({ text: "Harness run deadbeef paused: boom" }, { openQuestions, pausedRunIds: new Set(["other"]), now }).drop, true);
+  assert.equal(shouldDropOutboxEntry({ text: "Harness run deadbeef paused: boom" }, { openQuestions, pausedRunIds: new Set(["deadbeef"]), now }).drop, false);
+
+  // CLI error (openQuestions null) fails safe and keeps ask entries.
+  assert.equal(shouldDropOutboxEntry({ kind: "ask", runId: "abc123", wait: "scope-2", queuedAt: old }, { openQuestions: null, now }).drop, false);
+
+  // Never drops ended or resume notices.
+  assert.equal(shouldDropOutboxEntry({ kind: "ended", runId: "abc123", text: "Harness run abc123 ended" }, { openQuestions: [], pausedRunIds: new Set(), now }).drop, false);
+  assert.equal(shouldDropOutboxEntry({ kind: "resume", runId: "abc123", text: "Harness run abc123 resumed" }, { openQuestions: [], pausedRunIds: new Set(), now }).drop, false);
 });

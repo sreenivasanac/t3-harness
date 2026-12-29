@@ -1,9 +1,9 @@
-// Multi-model coding harness (v19):
+// Multi-model coding harness (v20):
 //   triage -> preflight -> explore -> clarify (playback + visuals) -> plan (8 sections + proofs + access manifest) -> decisions -> plan check -> mockups/options -> approval
 //   -> access-gate (upfront keys/CLIs/binaries) -> build (worktree, Karpathy rules + ZERO_RUN guard) -> simplify (opt-in / >=400 lines) -> deterministic checks
 //   -> cross-vendor review/fix loop (fresh fixer worktrees, max 2 rounds) -> out-of-scope fixes -> CodeRabbit -> UI polish (opt-in)
-//   -> test/fix loop (visual grading + targeted round 2 + cold-start + proofs) -> CodeRabbit Verify (opt-in, Carrots) -> security+risk
-//   -> PR -> exact-commit merge -> deploy -> project memory (learn) -> gated long-run self-reflection (reflect)
+//   -> test/fix loop (visual grading + targeted round 2 + cold-start + proofs) -> security+risk
+//   -> PR -> CodeRabbit Verify (opt-in PR run, Carrots) -> exact-commit merge -> deploy -> project memory (learn) -> gated long-run self-reflection (reflect)
 // Every code-changing step comes before the test loop, so the commit that was tested is the one that ships. The one
 // exception: serious CodeRabbit comments on the pull request are fixed and checked again before the merge.
 //
@@ -12,14 +12,15 @@
 //   ~/.t3/harness/harnesses/<name>.json       which profile, stages on/off, loop limits
 //   ~/.t3/harness/prompts/<step>.md           prompt per step ({{placeholders}}; common.md is prepended)
 //   ~/.t3/harness/fallbacks.json              stand-in models for a model that hits its 5-hour or weekly limit
-//   <project>/.t3/harness.json                per project: { "harness": "quick", "models": "neon", "deploy": false, ...overrides }
+//   <project>/.t3/harness.json                per project: { "harness": "quick", "models": "neon", "deploy": false, "merge": false, ...overrides }
 //   <project>/.t3/harness/prompts/<step>.md   per-project prompt override
 //   ~/.agents/projects/<project folder name>/ project memory (knowledge.md, testing.md, preferences.md, settings.json)
 //
 // Start a run:
 //   t3 workflow start harness --input '{"project":"/abs/path","task":"..."}' --key <unique-key>
 //   optional input: "harness": "quick", "models": "<profile>", "baseRef": "main", "thread": "<thread id to explore in>",
-//                   "autopilot": true (take the recommended option for every question), "deploy": false,
+//                   "autopilot": true (take the recommended option for every question), "deploy": false, "merge": false,
+//                   "checks": ["..."] (override base-branch checks for this run),
 //                   "notifyThread": "<thread id>" (messages that thread when the run asks something, waits for quota or ends)
 // Away mode for runs already going: `t3 workflow store set harness/away true` (back: `store set harness/away false`).
 // Every later question then takes its recommended option.
@@ -38,7 +39,7 @@ import { threadLimit, configureThread, notifyThread, workflowShow } from "./lib/
 import { addFindings, seriousComments, seriousInReviews } from "./lib/findings.mjs";
 import { runReport, buildReflectDigest } from "./lib/run-report.mjs";
 import { readQuietHours, quietAt, decision, decisionsList } from "./lib/owner-away.mjs";
-import { diffGrowthExceeded, parseServicesYaml, formatServicesNote, detectChecks, readinessWarnings, parseCodeRabbitOutput, formatMetricRow, checkAccessManifest, resolveArtifactLink, detectZeroTestsRun, shouldReflectRun } from "./lib/guards.mjs";
+import { diffGrowthExceeded, parseServicesYaml, formatServicesNote, detectChecks, readinessWarnings, parseCodeRabbitOutput, formatMetricRow, checkAccessManifest, resolveArtifactLink, detectZeroTestsRun, shouldReflectRun, startRunCaffeinate, stopRunCaffeinate } from "./lib/guards.mjs";
 
 const { workflow, step, agent, ask, sleep, stop, title, tags, subject, store, pullRequests, within } = T3;
 
@@ -185,9 +186,12 @@ const git = (cwd, args) => execFileSync("git", ["-C", cwd, ...args], { encoding:
 const sh = (cmd, cwd) => execFileSync("/bin/zsh", ["-lc", cmd], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 60000 }).trim();
 const ok = (cmd, cwd) => { try { sh(cmd, cwd); return true; } catch { return false; } };
 // Asynchronous shell runner for long or server-touching steps so the T3 server event loop never blocks.
-async function runSh(cmd, cwd, timeoutMs = 60_000) {
+async function runSh(cmd, cwd, timeoutMs = 60_000, { caffeinate = false } = {}) {
+  const useCaffeinate = caffeinate && globalThis.process?.platform === "darwin" && existsSync("/usr/bin/caffeinate");
+  const bin = useCaffeinate ? "/usr/bin/caffeinate" : "/bin/zsh";
+  const args = useCaffeinate ? ["-is", "/bin/zsh", "-lc", cmd] : ["-lc", cmd];
   try {
-    const { stdout, stderr } = await execFileAsync("/bin/zsh", ["-lc", cmd], { cwd, encoding: "utf8", timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024 });
+    const { stdout, stderr } = await execFileAsync(bin, args, { cwd, encoding: "utf8", timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024 });
     return { ok: true, code: 0, stdout: stdout ?? "", stderr: stderr ?? "" };
   } catch (e) {
     return { ok: false, code: typeof e.code === "number" ? e.code : 1, stdout: String(e.stdout ?? ""), stderr: String(e.stderr ?? e.message ?? "") };
@@ -242,7 +246,7 @@ async function runProjectChecks(worktreePath, commands) {
   const results = [];
   let allOk = true;
   for (const command of commands) {
-    const r = await runSh(command, worktreePath, CHECK_TIMEOUT_MS);
+    const r = await runSh(command, worktreePath, CHECK_TIMEOUT_MS, { caffeinate: true });
     const combined = `${r.stdout}\n${r.stderr}`;
     const zeroRun = r.ok && detectZeroTestsRun(command, combined);
     if (!r.ok || zeroRun) allOk = false;
@@ -274,7 +278,7 @@ async function runCodeRabbitCli(worktreePath, baseRef, artifacts) {
   let mergeBase = baseRef;
   try { mergeBase = git(worktreePath, ["merge-base", baseRef, "HEAD"]); } catch {}
   const bin = (await runSh("command -v cr-review", worktreePath)).ok ? "cr-review" : "coderabbit review";
-  const r = await runSh(`${bin} --deep --agent --committed --base-commit "${mergeBase}"`, worktreePath, CODERABBIT_TIMEOUT_MS);
+  const r = await runSh(`${bin} --deep --agent --committed --base-commit "${mergeBase}"`, worktreePath, CODERABBIT_TIMEOUT_MS, { caffeinate: true });
   const combined = [r.stdout, r.stderr].filter(Boolean).join("\n");
   writeFileSync(rawPath, combined);
   const parsed = parseCodeRabbitOutput(combined, r.code);
@@ -335,6 +339,7 @@ function setupRun(payload, runId, routed) {
   }
   config.allowSameModelCheck = config.allowSameModelCheck ?? profile.allowSameModelCheck ?? false;
   if (payload.deploy === false) config.deploy = false;
+  if (payload.merge === false) config.merge = false;
   config.pools = { ...DEFAULT_POOLS, ...readJson(join(HARNESS_HOME, "pools.json")) };
   if (payload.lock !== undefined) config.lock = payload.lock;
   for (const r of ROLES) if (!config.roles?.[r]?.model) throw new Error(`model profile "${models}" has no model for step "${r}"`);
@@ -390,11 +395,13 @@ function setupRun(payload, runId, routed) {
   const baseLocalText = readFromBase(project, baseRef, ".t3/harness.json");
   let baseLocal = {};
   if (baseLocalText) { try { baseLocal = JSON.parse(baseLocalText); } catch {} }
-  const baseChecks = Array.isArray(baseLocal.checks) ? baseLocal.checks : undefined;
+  const explicitChecks = Array.isArray(payload.checks)
+    ? payload.checks
+    : Array.isArray(baseLocal.checks) ? baseLocal.checks : undefined;
   const servicesText = readFromBase(project, baseRef, ".t3/services.yaml");
   const services = servicesText ? parseServicesYaml(servicesText) : null;
   const checks = detectChecks(project, {
-    baseConfig: { checks: baseChecks },
+    baseConfig: { checks: explicitChecks },
     services,
     readFile: (rel) => readFromBase(project, baseRef, rel),
     hasPath: (rel) => hasInBase(project, baseRef, rel),
@@ -419,8 +426,8 @@ async function preflight(project, cfg, info = {}) {
   const unregistered = await registerProject(project);
   if (unregistered) stopNow.push(unregistered);
   if (cfg.stages.coderabbit && !ok("coderabbit auth status")) missing.push({ what: "CodeRabbit is not signed in (`coderabbit auth login`)", stages: ["coderabbit", "verify"] });
-  if (cfg.stages.pr && !ok("gh auth status")) missing.push({ what: "the GitHub CLI is not signed in (`gh auth login`)", stages: ["pr", "merge", "deploy"] });
-  if (cfg.stages.pr && !sh("git remote", project)) missing.push({ what: "the repository has no git remote", stages: ["pr", "merge", "deploy"] });
+  if (cfg.stages.pr && !ok("gh auth status")) missing.push({ what: "the GitHub CLI is not signed in (`gh auth login`)", stages: ["pr", "verify", "merge", "deploy"] });
+  if (cfg.stages.pr && !sh("git remote", project)) missing.push({ what: "the repository has no git remote", stages: ["pr", "verify", "merge", "deploy"] });
   const warnings = readinessWarnings({
     hasTestingMd: info.memory ? existsSync(join(info.memory, "testing.md")) : false,
     checks: info.checks ?? [],
@@ -618,7 +625,8 @@ function stepsOf(c, skip = []) {
   const on = (s) => c.stages?.[s] !== false && !skip.includes(s);
   const after = on("build")
     ? ["build", on("simplify") && "simplify", c.limits?.reviewRounds > 0 && `review x${c.limits.reviewRounds}`, on("coderabbit") && "CodeRabbit",
-       on("polish") && "polish", c.limits?.testRounds > 0 && "test", on("verify") && "Verify", on("pr") && "PR", on("merge") && "merge", on("deploy") && "deploy", on("memory") && "memory", on("reflect") && "reflect"]
+       on("polish") && "polish", c.limits?.testRounds > 0 && "test", on("pr") && "PR", on("pr") && on("verify") && "Verify",
+       on("merge") && c.merge !== false && "merge", on("deploy") && c.deploy !== false && "deploy", on("memory") && "memory", on("reflect") && "reflect"]
     : [on("planApproval") && "Plannotator review"];
   const checkers = (c.limits?.planCheckers ?? 1) >= 2 ? "plan check x2" : "plan check";
   return ["explore", on("clarify") && "questions", "plan", on("decisions") && "decisions", on("planCheck") && checkers, on("design") && "mockups",
@@ -830,13 +838,21 @@ const Pick = Schema.NullOr(Schema.Struct({ model: ModelSpec, from: Schema.NullOr
 const Hit = Schema.Struct({ limit: Schema.Boolean, error: Schema.String, resetAt: Schema.NullOr(Schema.String), at: Schema.String });
 // Whether a question is answered without the owner and by what (null: ask them), and how many minutes it may stay open.
 const OwnerMode = Schema.Struct({ by: Schema.NullOr(Schema.String), openMinutes: Schema.NullOr(Schema.Number), time: Schema.String, at: Schema.String });
-const Outbox = Schema.Struct({ thread: Schema.String, text: Schema.String });
+const Outbox = Schema.Struct({
+  thread: Schema.String,
+  text: Schema.String,
+  runId: Schema.optional(Schema.String),
+  wait: Schema.optional(Schema.String),
+  waitPrefix: Schema.optional(Schema.String),
+  kind: Schema.optional(Schema.Literals(["ask", "pause", "resume", "ended"])),
+  queuedAt: Schema.optional(Schema.String),
+});
 const LimitMark = Schema.Struct({ resetAt: Schema.String, seenAt: Schema.String });
 
 workflow(
   "harness",
   {
-    version: 19,
+    version: 20,
     payload: Schema.Struct({
       project: Schema.String,
       task: Schema.String,
@@ -850,6 +866,10 @@ workflow(
       autopilot: Schema.optional(Schema.Boolean),
       // false: stop after merge, never deploy.
       deploy: Schema.optional(Schema.Boolean),
+      // false: open the PR and stop before merge and deploy.
+      merge: Schema.optional(Schema.Boolean),
+      // Override base-branch deterministic check commands for this run (e.g. intentional greenfield rewrites).
+      checks: Schema.optional(Schema.Array(Schema.String)),
       // true: force end-of-run self-reflection even on a short run.
       reflect: Schema.optional(Schema.Boolean),
       // Build to merge one run at a time: true locks this repository, a name locks every run that gives that name.
@@ -858,20 +878,29 @@ workflow(
       // waits for quota, or ends, so it can wait for messages instead of polling.
       notifyThread: Schema.optional(Schema.String),
     }),
-    // Tell the notify thread how the run ended. Never fails: a missed message must not hold the run open.
+    // Stop sleep prevention and tell the notify thread how the run ended. Never fails: cleanup/notify must not hold the run open.
     onEnd: (payload, end) =>
-      payload.notifyThread
-        ? Effect.gen(function* () {
-            yield* Effect.ignore(store.entry(`${NOTIFY_PREFIX}${end.id}`, Schema.String).delete);
-            const text = `Harness run ${end.id} ended: ${end.outcome}${end.reason ? ` (${end.reason})` : ""}. Details: t3 workflow show ${end.id}`;
-            const taken = decidedMessage(payload, end.id);
-            // With answers to report, the watchdog sends it (within 5 minutes) and keeps trying: a thread still holding
-            // a question the night answered takes no message now. Without, it is sent here, not awaited inside the
-            // server's own call path; a failure is ignored.
-            if (taken) yield* store.entry(`${OUTBOX_PREFIX}${end.id}/ended`, Outbox).set({ thread: payload.notifyThread, text: text + taken });
-            else notifyThread(payload.notifyThread, text).catch(() => {});
-          })
-        : Effect.void,
+      Effect.gen(function* () {
+        yield* Effect.ignore(Effect.sync(() => stopRunCaffeinate(HARNESS_HOME, end.id)));
+        if (!payload.notifyThread) return;
+        yield* Effect.ignore(store.entry(`${NOTIFY_PREFIX}${end.id}`, Schema.String).delete);
+        const text = `Harness run ${end.id} ended: ${end.outcome}${end.reason ? ` (${end.reason})` : ""}. Details: t3 workflow show ${end.id}`;
+        const taken = decidedMessage(payload, end.id);
+        // With answers to report, the watchdog sends it (within 5 minutes) and keeps trying: a thread still holding
+        // a question the night answered takes no message now. Without, it is sent here, not awaited inside the
+        // server's own call path; a failure is ignored.
+        if (taken) {
+          yield* store.entry(`${OUTBOX_PREFIX}${end.id}/ended`, Outbox).set({
+            thread: payload.notifyThread,
+            text: text + taken,
+            runId: end.id,
+            kind: "ended",
+            queuedAt: new Date().toISOString(),
+          });
+        } else {
+          notifyThread(payload.notifyThread, text).catch(() => {});
+        }
+      }),
     asks: {
       triage: "Which steps to run",
       setup: "Setup check",
@@ -892,6 +921,8 @@ workflow(
     yield* title(`Harness: ${payload.task.slice(0, 150)}`);
     // setup, cfg, stages and autopilot change once if triage routes the run to another preset.
     let setup = yield* step("setup", { returns: Setup }, Effect.sync(() => setupRun(payload, run.id)));
+    // Prevent macOS Maintenance Sleep while this run executes; stopped in onEnd and reconciled by limit-watchdog.
+    yield* step.try("caffeinate-start", { returns: Schema.NullOr(Schema.Number) }, Effect.sync(() => startRunCaffeinate(HARNESS_HOME, run.id)));
     // So the limit watchdog can tell the notify thread when this run pauses, and repair a pause a limit caused.
     if (payload.notifyThread) yield* step("notify-register", { returns: Schema.Void }, store.entry(`${NOTIFY_PREFIX}${run.id}`, Schema.String).set(payload.notifyThread));
     let cfg = JSON.parse(setup.config);
@@ -1163,15 +1194,34 @@ workflow(
         decidedForYou.push(decision(d));
         yield* step.try(`decided-${decidedForYou.length}`, { returns: Schema.Void }, Effect.sync(() => writeFileSync(join(setup.artifacts, DECIDED_FILE), decisionsList(decidedForYou))));
       });
-    // Messages the notify thread that a question is open.
-    const tellAsk = (name, text) => tell(`ask-${name}`, `Harness run ${run.id} is waiting for the owner: ${text}\nIt is the owner's to answer (T3 Needs you, or the Harness Console); don't answer it yourself unless the owner told you to.`);
+    // Messages the notify thread that a question is open. If the thread cannot accept it now, queue in the outbox
+    // with wait/waitPrefix metadata so limit-watchdog drops it automatically once the question is resolved.
+    const tellAsk = (name, text, meta = {}) => {
+      if (!payload.notifyThread) return Effect.void;
+      const fullText = `Harness run ${run.id} is waiting for the owner: ${text}\nIt is the owner's to answer (T3 Needs you, or the Harness Console); don't answer it yourself unless the owner told you to.`;
+      return step.try(`tell-ask-${name}`, { returns: Schema.String }, Effect.gen(function* () {
+        const sent = yield* Effect.promise(() => notifyThread(payload.notifyThread, fullText).catch(() => "failed"));
+        if (sent !== "sent") {
+          yield* store.entry(`${OUTBOX_PREFIX}${run.id}/ask/${name}`, Outbox).set({
+            thread: payload.notifyThread,
+            text: fullText,
+            runId: run.id,
+            ...(meta.wait ? { wait: meta.wait } : {}),
+            ...(meta.waitPrefix ? { waitPrefix: meta.waitPrefix } : {}),
+            kind: "ask",
+            queuedAt: new Date().toISOString(),
+          });
+        }
+        return sent;
+      }));
+    };
     // The questions of one round in a single message, with their options, so the owner can be asked all at once.
     // Returns true when it was sent; the cards then open one after another without a message each.
     const tellRound = (name, questions, header = "") =>
       Effect.gen(function* () {
         if (questions.length < 2 || (yield* ownerMode(`round-${name}`)).by) return false;
         const listed = questions.map((q, i) => `${i + 1}. ${q.question}\n${q.options.map((o) => `   - ${o.label}${o.recommended ? " (recommended)" : ""}: ${String(o.description).slice(0, 200)}`).join("\n")}`);
-        yield* tellAsk(name, `${header ? `${header}\n\n` : ""}${questions.length} questions, listed here once. Their cards open one after another, in this order.\n${listed.join("\n")}`);
+        yield* tellAsk(name, `${header ? `${header}\n\n` : ""}${questions.length} questions, listed here once. Their cards open one after another, in this order.\n${listed.join("\n")}`, { waitPrefix: name });
         return true;
       });
     // Every question goes through here. Returns { by, time } when the harness must answer it, or { answer }, an Option
@@ -1185,7 +1235,7 @@ workflow(
           const mode = yield* ownerMode(key);
           if (mode.by) return { by: mode.by, time: mode.time };
           const minutes = mode.openMinutes;
-          if (!told || i > 1) yield* tellAsk(key, `"${card.title}"${about}.${minutes ? " Unanswered when the night hours start, it takes its recommended option." : ""}`);
+          if (!told || i > 1) yield* tellAsk(key, `"${card.title}"${about}.${minutes ? " Unanswered when the night hours start, it takes its recommended option." : ""}`, { wait: key });
           const answer = yield* ask(key, { ...card, links: [...extraLinks, ...CONSOLE_LINK], ...(minutes ? { timeout: `${minutes} minutes` } : {}) });
           if (Option.isSome(answer) || !minutes) return { answer };
           const after = yield* ownerMode(`${key}-closed`);
@@ -1537,12 +1587,13 @@ workflow(
 
     // 2b. Post-approval, pre-build access gate: verify all required API keys, CLI logins, and binaries
     // in one upfront batch before build starts (never auto-skipped during quiet hours).
+    const deployEnabledForGate = stages.deploy !== false && cfg.deploy !== false && settings.deploy !== false && stages.merge !== false && cfg.merge !== false && stages.pr !== false;
     let proceedWithoutAccess = false;
-    let accessRes = yield* step("access-gate", { returns: AccessCheckOut }, Effect.sync(() => checkAccessManifest(project, plan.value.accessManifest ?? [])));
+    let accessRes = yield* step("access-gate", { returns: AccessCheckOut }, Effect.sync(() => checkAccessManifest(project, plan.value.accessManifest ?? [], { deployEnabled: deployEnabledForGate })));
     for (let attempt = 1; accessRes.missingRequired.length > 0 && attempt <= 3; attempt++) {
       const list = accessRes.missingRequired.map((x) => `${x.name}${x.envVar ? ` (${x.envVar})` : ""} [${x.requiredFor}]${x.whereToGet ? ` - ${x.whereToGet}` : ""}`);
       const lockerNote = LOCKER_WEBHOOK_URL ? ` (or deposit endpoint ${LOCKER_WEBHOOK_URL})` : "";
-      yield* tellAsk(`access-${attempt}`, `Missing required access before build starts:\n- ${list.join("\n- ")}\nDeposit secrets into ~/.locker/keys.txt${lockerNote} or run the listed auth/install commands.`);
+      yield* tellAsk(`access-${attempt}`, `Missing required access before build starts:\n- ${list.join("\n- ")}\nDeposit secrets into ~/.locker/keys.txt${lockerNote} or run the listed auth/install commands.`, { wait: `access-gate-ask-${attempt}` });
       const ans = yield* ask(`access-gate-ask-${attempt}`, {
         kind: "access",
         title: `Missing ${accessRes.missingRequired.length} required key(s)/tool(s) before build`,
@@ -1564,7 +1615,7 @@ workflow(
         notRun.push(`access-gate: proceeded without ${accessRes.missingRequired.map((x) => x.name).join(", ")}`);
         break;
       }
-      accessRes = yield* step(`access-gate-recheck-${attempt}`, { returns: AccessCheckOut }, Effect.sync(() => checkAccessManifest(project, plan.value.accessManifest ?? [], { confirmedManual: true })));
+      accessRes = yield* step(`access-gate-recheck-${attempt}`, { returns: AccessCheckOut }, Effect.sync(() => checkAccessManifest(project, plan.value.accessManifest ?? [], { confirmedManual: true, deployEnabled: deployEnabledForGate })));
     }
     if (accessRes.missingRequired.length > 0 && !proceedWithoutAccess) {
       return yield* stop(`access-gate: still missing ${accessRes.missingRequired.map((x) => x.name).join(", ")} after 3 checks`);
@@ -1588,12 +1639,16 @@ workflow(
     // Build to merge, holding the run's lock when it has one ("lock" on the run or in harness.json), so runs that
     // would touch the same code take turns. Owner questions inside still hold it. (Body kept at its old indent.)
     const lockName = cfg.lock === true ? `repo:${project}` : typeof cfg.lock === "string" && cfg.lock ? `lock:${cfg.lock}` : null;
+    const buildChecksNote = setup.checks.length
+      ? `Deterministic checks the harness will run right after build (make sure every command passes on your branch):\n${setup.checks.map((c) => `- \`${c}\``).join("\n")}`
+      : "No deterministic checks are configured for this repo.";
     const afterApproval = Effect.gen(function* () {
+    yield* step.try("caffeinate-build", { returns: Schema.NullOr(Schema.Number) }, Effect.sync(() => startRunCaffeinate(HARNESS_HOME, run.id)));
     // 3. Build in its own worktree; later fix rounds continue this same thread and worktree.
     let build = yield* must("build", {
       ...newThread("build"),
       // cfg.buildNotes: a preset's standing note for the builder (setup: changes outside the repository are the task).
-      brief: brief("build", { ...planVars, paper_notes: design?.value?.paperFileId ? setup.paperBuild : "", build_notes: [cfg.buildNotes, buildNotes && `The owner approved the plan with these notes; follow them:\n${buildNotes}`].filter(Boolean).join("\n\n") }),
+      brief: brief("build", { ...planVars, checks: buildChecksNote, paper_notes: design?.value?.paperFileId ? setup.paperBuild : "", build_notes: [cfg.buildNotes, buildNotes && `The owner approved the plan with these notes; follow them:\n${buildNotes}`].filter(Boolean).join("\n\n") }),
       workspace: { type: "worktree", baseRef: setup.baseRef },
       returns: BuildOut,
       timeout: "6 hours",
@@ -1907,29 +1962,12 @@ workflow(
     if (ignoredItems.length) yield* step("remember-ignored", { returns: SaveOut }, Effect.sync(() => rememberIgnored(setup.memory, setup.date, ignoredItems)));
     if (savedItems.length) yield* step("save-follow-ups", { returns: SaveOut }, Effect.sync(() => saveFollowUps(project, run.id, setup.date, savedItems)));
 
-    // 10. CodeRabbit Verify: web apps only. Its bugs feed the risk score. A repository not set up yet is
-    // offered once per project; the answer is kept in the project's settings.
-    let verify = null;
-    if (stages.verify && plan.value.hasUi && platform === "web" && settings.verify !== false) {
-      verify = yield* maybe("verify", { ...newThread("test"), brief: brief("verify", { branch, setup_allowed: "no" }), workspace: { type: "worktree", baseRef: branch }, returns: VerifyOut, timeout: "1 hour" });
-      if (verify && verify.value.status === "not-onboarded") {
-        const said = yield* choose("verify-onboard", "verify", `Set up CodeRabbit Verify for ${setup.name}? Runs consume paid Carrots under CodeRabbit Agent.`, { project }, [
-          { value: "Not for this project", description: "Recommended. Skip Verify (Verify consumes paid Carrots separate from review allowance)", recommended: true },
-          { value: "Set it up", description: "About 15 minutes once via CLI; requires Verify enabled + Carrot balance under CodeRabbit Agent" },
-        ]);
-        if (said?.choice === "Set it up") {
-          verify = yield* maybe("verify-setup", { thread: verify.thread, brief: brief("verify", { branch, setup_allowed: "yes" }), returns: VerifyOut, timeout: "1 hour" });
-          if (verify && verify.value.status !== "not-onboarded") yield* step("verify-on", { returns: SaveOut }, Effect.sync(() => saveSetting(setup.memory, "verify", true)));
-        } else if (said?.choice === "Not for this project") yield* step("verify-off", { returns: SaveOut }, Effect.sync(() => saveSetting(setup.memory, "verify", false)));
-      }
-    }
-
     // Bind verification and merge to this exact commit: run configured checks if the branch moved since lastChecks.
     let verifiedSha = null;
     let mergeTargetSha = null;
     let finalChecksFailed = false;
     if (!branchProblem) {
-      const headNow = yield* step("head-before-verify", { returns: Schema.String }, Effect.sync(() => git(project, ["rev-parse", `refs/heads/${branch}`])));
+      const headNow = yield* step("head-before-pr", { returns: Schema.String }, Effect.sync(() => git(project, ["rev-parse", `refs/heads/${branch}`])));
       mergeTargetSha = headNow;
       if (setup.checks.length > 0) {
         if (lastChecks.sha !== headNow || !lastChecks.ok) yield* runChecks("checks-final");
@@ -1965,7 +2003,6 @@ workflow(
       `CodeRabbit: ${coderabbit ? `${coderabbit.value.summary} (${coderabbit.value.blockers} blockers left)` : "not run"}`,
       `UI polish: ${polishNote}`,
       `Test: ${test ? `${test.value.status}; report ${test.value.reportPath}; failures: ${test.value.failures.join("; ") || "none"}; not tested: ${test.value.notTested.join("; ") || "nothing listed"}` : "not run"}`,
-      `CodeRabbit Verify: ${verify ? `${verify.value.status}: ${verify.value.summary}${verify.value.bugs.length ? `\n${verify.value.bugs.join("\n")}` : ""}` : "not run"}`,
       `Out-of-scope findings and what happened to each:\n${scopeLog.join("\n") || "None."}`,
       `Decided by the harness while the owner was away, or by recommendation: ${decidedForYou.map((d) => `${d.question} -> ${d.picked}`).join("; ") || "nothing"}`,
       `Steps not run: ${notRun.join("; ") || "none"}`,
@@ -1978,7 +2015,8 @@ workflow(
       : null;
     if (risk?.value?.worktree) yield* guardReadOnly("risk", risk.value.worktree);
 
-    // 13. Pull request, merge and deploy: no question unless something failed.
+    // 13. Pull request, CodeRabbit Verify (PR-based, web opt-in), merge and deploy.
+    let verify = null;
     let prUrl = null;
     let merged = false;
     let prCommentNote = null; // what happened to CodeRabbit's serious comments on the pull request
@@ -1995,11 +2033,31 @@ workflow(
       // Ties the run to its pull request, so the PR's view and `t3 workflow list --subject <url>` show it.
       if (/^https?:\/\//.test(prUrl)) yield* subject(prUrl);
 
+      // CodeRabbit Verify runs against the open GitHub PR (local CLI verify is disabled upstream).
+      if (stages.verify && plan.value.hasUi && platform === "web" && settings.verify !== false && /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+/.test(prUrl)) {
+        verify = yield* maybe("verify", { ...newThread("test"), brief: brief("verify", { pr: prUrl, branch, head_sha: mergeTargetSha ?? "", setup_allowed: "no" }), workspace: { type: "worktree", baseRef: branch }, returns: VerifyOut, timeout: "1 hour" });
+        if (verify?.value?.worktree) yield* guardReadOnly("verify", verify.value.worktree);
+        if (verify && verify.value.status === "not-onboarded") {
+          const said = yield* choose("verify-onboard", "verify", `Set up CodeRabbit Verify for ${setup.name}? Runs consume paid Carrots under CodeRabbit Agent.`, { project }, [
+            { value: "Not for this project", description: "Recommended. Skip Verify (Verify consumes paid Carrots separate from review allowance)", recommended: true },
+            { value: "Set it up", description: "About 15 minutes once via CLI; requires Verify enabled + Carrot balance under CodeRabbit Agent" },
+          ]);
+          if (said?.choice === "Set it up") {
+            verify = yield* maybe("verify-setup", { thread: verify.thread, brief: brief("verify", { pr: prUrl, branch, head_sha: mergeTargetSha ?? "", setup_allowed: "yes" }), returns: VerifyOut, timeout: "1 hour" });
+            if (verify?.value?.worktree) yield* guardReadOnly("verify-setup", verify.value.worktree);
+            if (verify && verify.value.status !== "not-onboarded") yield* step("verify-on", { returns: SaveOut }, Effect.sync(() => saveSetting(setup.memory, "verify", true)));
+          } else if (said?.choice === "Not for this project") yield* step("verify-off", { returns: SaveOut }, Effect.sync(() => saveSetting(setup.memory, "verify", false)));
+        }
+      }
+      const verifyLine = verify ? `CodeRabbit Verify: ${verify.value.status}: ${verify.value.summary}${verify.value.bugs.length ? `\n${verify.value.bugs.join("\n")}` : ""}` : "";
+      const resultsWithVerify = [results, verifyLine].filter(Boolean).join("\n\n");
+
       // Merge only when nothing is left that a person should weigh first; otherwise ask.
       const why = [
         pr.value.trackedSecrets.length ? `secret files are tracked in git: ${pr.value.trackedSecrets.join(", ")}` : "",
         finalChecksFailed ? "final deterministic checks did not pass on the current commit" : "",
         test && test.value.status !== "PASSED" ? `the test loop ended ${test.value.status}` : "",
+        verify && verify.value.status === "bugs" && verify.value.bugs.length > 0 ? `CodeRabbit Verify reported ${verify.value.bugs.length} bug(s)` : "",
         coderabbit && coderabbit.value.blockers > 0 ? `CodeRabbit left ${coderabbit.value.blockers} blockers` : "",
         r2 && r2.verdict === "Block" ? `the risk check says Block: ${r2.summary}` : "",
         unchecked.length ? `${unchecked.length} fixes from a last round were not re-checked` : "",
@@ -2013,7 +2071,7 @@ workflow(
           const first = yield* maybe(`review-${name}`, {
             ...newThread("review"),
             strictIndependent: true,
-            brief: brief("mergecheck", { ...planVars, branch, pr: prUrl, why: doubts.map((d) => `- ${d}`).join("\n"), results }),
+            brief: brief("mergecheck", { ...planVars, branch, pr: prUrl, why: doubts.map((d) => `- ${d}`).join("\n"), results: resultsWithVerify }),
             workspace: { type: "worktree", baseRef: branch },
             returns: MergeCheckOut,
             timeout: "2 hours",
@@ -2065,7 +2123,7 @@ workflow(
         { value: LEAVE_OPEN, description: "Recommended. Look at it first", recommended: true },
         { value: MERGE_ANYWAY, description: "Merge and deploy now" },
       ];
-      let mergeIt = stages.merge && /^https?:\/\//.test(prUrl);
+      let mergeIt = stages.merge && cfg.merge !== false && /^https?:\/\//.test(prUrl);
       if (mergeIt && why.length) {
         const said = yield* choose("merge-anyway", "merge", `Merge ${branch}? ${why.join("; ")}`, { pr: prUrl, commit: mergeTargetSha, why }, mergeOptions, { atNight: secondOpinion("merge-anyway", why) });
         mergeIt = said?.choice === MERGE_ANYWAY;
@@ -2179,6 +2237,7 @@ workflow(
     // 14. Post-deploy project memory, cleanup, metrics, and gated long-run self-reflection.
     const finalResults = [
       results,
+      verify ? `CodeRabbit Verify: ${verify.value.status}: ${verify.value.summary}${verify.value.bugs.length ? `\n${verify.value.bugs.join("\n")}` : ""}` : "",
       prUrl ? `PR: ${prUrl} (merged: ${merged})` : "",
       prCommentNote ? `PR CodeRabbit fixes: ${prCommentNote}` : "",
       deployed ? `Deploy: ${deployed.status} ${deployed.url} (${deployed.summary})` : "",

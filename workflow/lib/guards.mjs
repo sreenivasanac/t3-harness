@@ -1,7 +1,7 @@
 // Deterministic guard, readiness, access-manifest, services.yaml, and CodeRabbit parsing helpers for harness.ts.
 // Pure functions plus small read-only filesystem checks; zero external dependencies.
-import { existsSync, readFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { isAbsolute, join, posix, relative, resolve } from "node:path";
 
@@ -459,10 +459,12 @@ export function checkAccessManifest(project, manifest = [], opts = {}) {
   const present = [];
   const missingRequired = [];
   const missingOptional = [];
+  const deployEnabled = opts.deployEnabled !== false;
 
   for (const item of Array.isArray(manifest) ? manifest : []) {
     if (!item || typeof item.name !== "string" || !item.name.trim()) continue;
     const requiredFor = item.requiredFor ?? "build";
+    if (requiredFor === "deploy" && !deployEnabled) continue;
     let ok = false;
     if (item.kind === "env") {
       const v = String(item.envVar ?? "").trim();
@@ -550,4 +552,117 @@ export function shouldReflectRun({ harness, activeMinutes = 0, agentSteps = 0, r
   if (agentSteps >= 8) return { run: true, reason: `${agentSteps} agent steps >= 8` };
   if (reworkEvents >= 2 && diffLines >= 150) return { run: true, reason: `${reworkEvents} rework events across ${diffLines} diff lines` };
   return { run: false, reason: `short clean run (${activeMinutes}m active, ${agentSteps} agent steps, ${reworkEvents} rework, ${diffLines} lines)` };
+}
+
+// ---- macOS caffeinate lifecycle (per-run sleep prevention bound to server PID) ----
+const CAFFEINATE_BIN = "/usr/bin/caffeinate";
+const SAFE_RUN_ID_RE = /^[A-Za-z0-9._-]+$/;
+
+function isCaffeinateProcess(pid) {
+  if (!Number.isInteger(pid) || pid <= 1) return false;
+  try {
+    const out = execFileSync("/bin/ps", ["-p", String(pid), "-o", "comm="], { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] });
+    return /\bcaffeinate$/.test(out.trim());
+  } catch {
+    return false;
+  }
+}
+
+export function startRunCaffeinate(harnessHome, runId, opts = {}) {
+  const platform = opts.platform ?? process.platform;
+  if (platform !== "darwin") return null;
+  if (typeof runId !== "string" || !SAFE_RUN_ID_RE.test(runId)) return null;
+  const hasBin = opts.hasBin ? opts.hasBin(CAFFEINATE_BIN) : existsSync(CAFFEINATE_BIN);
+  if (!hasBin) return null;
+  const serverPid = opts.serverPid ?? process.pid;
+  const checkPid = opts.isCaffeinatePid ?? isCaffeinateProcess;
+  const dir = join(harnessHome, "caffeinate");
+  const file = join(dir, `${runId}.json`);
+  if (existsSync(file)) {
+    try {
+      const prev = JSON.parse(readFileSync(file, "utf8"));
+      if (prev && prev.serverPid === serverPid && checkPid(prev.pid)) return prev.pid;
+    } catch {}
+  }
+  const spawner = opts.spawn ?? spawn;
+  const child = spawner(CAFFEINATE_BIN, ["-ims", "-w", String(serverPid)], { detached: true, stdio: "ignore" });
+  child?.unref?.();
+  if (!child?.pid) return null;
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(file, `${JSON.stringify({ pid: child.pid, serverPid, startedAt: new Date().toISOString() })}\n`);
+  return child.pid;
+}
+
+export function stopRunCaffeinate(harnessHome, runId, opts = {}) {
+  if (typeof runId !== "string" || !SAFE_RUN_ID_RE.test(runId)) return false;
+  const file = join(harnessHome, "caffeinate", `${runId}.json`);
+  if (!existsSync(file)) return false;
+  const checkPid = opts.isCaffeinatePid ?? isCaffeinateProcess;
+  const killPid = opts.killPid ?? ((p) => process.kill(p, "SIGTERM"));
+  try {
+    const prev = JSON.parse(readFileSync(file, "utf8"));
+    if (prev && checkPid(prev.pid)) {
+      try { killPid(prev.pid); } catch {}
+    }
+  } catch {}
+  rmSync(file, { force: true });
+  return true;
+}
+
+export function reconcileRunCaffeinate(harnessHome, awakeRunIds, opts = {}) {
+  const awakeSet = awakeRunIds instanceof Set ? awakeRunIds : new Set(awakeRunIds ?? []);
+  const dir = join(harnessHome, "caffeinate");
+  if (existsSync(dir)) {
+    for (const name of readdirSync(dir)) {
+      if (!name.endsWith(".json")) continue;
+      const id = name.slice(0, -5);
+      if (!awakeSet.has(id)) stopRunCaffeinate(harnessHome, id, opts);
+    }
+  }
+  for (const id of awakeSet) startRunCaffeinate(harnessHome, id, opts);
+}
+
+// ---- Outbox staleness filter (drops resolved ask/pause notices instead of waking orchestrators late) ----
+const ASK_TEXT_RE = /^Harness run ([a-f0-9]+) is waiting for the owner:/i;
+const PAUSE_TEXT_RE = /^Harness run ([a-f0-9]+) paused:/i;
+
+export function shouldDropOutboxEntry(entry, state = {}) {
+  const text = String(entry?.text ?? "");
+  let kind = entry?.kind ?? null;
+  let runId = entry?.runId ?? null;
+  if (!kind || !runId) {
+    const askMatch = ASK_TEXT_RE.exec(text);
+    const pauseMatch = PAUSE_TEXT_RE.exec(text);
+    if (askMatch) {
+      kind = kind ?? "ask";
+      runId = runId ?? askMatch[1];
+    } else if (pauseMatch) {
+      kind = kind ?? "pause";
+      runId = runId ?? pauseMatch[1];
+    }
+  }
+  if (kind === "ask" && runId) {
+    if (!Array.isArray(state.openQuestions)) {
+      return { drop: false, defer: false, reason: "questions unavailable" };
+    }
+    const isOpen = entry?.wait
+      ? state.openQuestions.some((q) => q.runId === runId && q.name === entry.wait)
+      : entry?.waitPrefix
+        ? state.openQuestions.some((q) => q.runId === runId && (q.name === entry.waitPrefix || q.name.startsWith(`${entry.waitPrefix}-`)))
+        : state.openQuestions.some((q) => q.runId === runId);
+    if (isOpen) return { drop: false, defer: false, reason: "" };
+    const minAgeMs = state.minAgeMs ?? 30_000;
+    const now = state.now ?? Date.now();
+    const queuedMs = entry?.queuedAt ? Date.parse(entry.queuedAt) : NaN;
+    if (Number.isFinite(queuedMs) && now - queuedMs < minAgeMs) {
+      return { drop: false, defer: true, reason: "ask may still be opening" };
+    }
+    return { drop: true, defer: false, reason: `question already resolved for run ${runId}` };
+  }
+  if (kind === "pause" && runId) {
+    if (state.pausedRunIds instanceof Set && !state.pausedRunIds.has(runId)) {
+      return { drop: true, defer: false, reason: `run ${runId} is no longer paused` };
+    }
+  }
+  return { drop: false, defer: false, reason: "" };
 }

@@ -1,6 +1,6 @@
 # t3-harness
 
-A multi-model coding harness and software factory for [T3 Code](https://github.com/pingdotgg/t3code) (`v19`). Give it a task and it handles clarifying questions, cross-model planning, UI mockups, an upfront API-key check, isolated builds, code review, real-user visual and audio QA, security checks, exact-commit merges, deploys, and gated self-reflection on long runs.
+A multi-model coding harness and software factory for [T3 Code](https://github.com/pingdotgg/t3code) (`v20`). Give it a task and it handles clarifying questions, cross-model planning, UI mockups, an upfront API-key check, isolated builds, code review, real-user visual and audio QA, security checks, PR-based Verify (opt-in), exact-commit merges, deploys, and gated self-reflection on long runs.
 
 [Visual tour](#console-and-review-views) | [How it works](#how-it-works) | [Presets and models](#presets-and-default-models) | [Quick start](#quick-start) | [Architecture reference](docs/ARCHITECTURE.md)
 
@@ -76,7 +76,7 @@ t3 workflow start harness \
   --key my-run-$(date +%s)
 ```
 
-Pass `"models": "neon"` or `"harness": "quick"` to override defaults, `"deploy": false` to stop after merge, `"reflect": true` to force end-of-run reflection on shorter runs, or `"notifyThread": "<id>"` when starting from an orchestrator thread.
+Pass `"models": "neon"` or `"harness": "quick"` to override defaults, `"merge": false` to open the PR and stop for review, `"deploy": false` to stop after merge, `"checks": ["..."]` to override base-branch checks on a greenfield rewrite, `"reflect": true` to force end-of-run reflection on shorter runs, or `"notifyThread": "<id>"` when starting from an orchestrator thread.
 
 On macOS, `install.sh` registers the Console LaunchAgent (`:4317`), publishes it over Tailscale HTTPS when available, and rotates replaced files into `~/.t3/backups/install-<timestamp>/` (keeping the 5 newest). Pass `UPDATE=1 ./install.sh` to overwrite modified local presets or prompts.
 
@@ -84,13 +84,15 @@ On macOS, `install.sh` registers the Console LaunchAgent (`:4317`), publishes it
 
 - Question cards, the Harness Console, and Plannotator reviews use your machine's Tailscale HTTPS URL (`https://<host>.ts.net:4317`) automatically when Tailscale is available, with loopback fallback.
 - Zero-test runs (`ZERO_RUN`) fail deterministic checks even when a runner exits 0. Routine triage auto-proceeds when confident and asks only on uncertain picks.
-- Missing required API keys, CLI logins, or binaries pause at `access-gate` before `build` starts and never auto-skip overnight. Deposit secrets through `~/.locker/keys.txt` or the Tailscale locker webhook (`:4319/deposit`) instead of pasting them in chat.
+- On macOS, active harness runs hold `caffeinate -ims` (cleaned up at run end and reconciled by the watchdog) and wrap deterministic checks and local CodeRabbit CLI runs in `caffeinate -is` so overnight Maintenance Sleep does not stall builds or reviews.
+- Missing required API keys, CLI logins, or binaries pause at `access-gate` before `build` starts and never auto-skip overnight. Items marked `requiredFor: "deploy"` are skipped when `deploy: false` or `merge: false`. Deposit secrets through `~/.locker/keys.txt` or the Tailscale locker webhook (`:4319/deposit`) instead of pasting them in chat.
+- Stale queued `ask` and `pause` notifications are dropped by the watchdog once resolved, so orchestrator threads waiting on `notifyThread` stay idle between real events.
 - During quiet hours (22:00-08:00 PT by default, editable in `~/.t3/harness/quiet-hours.json`), routine questions take their recommended option and record every choice in `decided-for-you.md`. Doubtful merges go to an independent model; tracked secrets wait for you.
 - Long `full` runs (25+ active minutes, 8+ agent steps, or 2+ rework events with 150+ diff lines) run a read-only `reflect` step after deploy and send up to 5 concrete, deduplicated proposals to Plannotator Inbox over Tailscale HTTPS.
 
 ## Status and privacy
 
-- Tested on macOS with T3 Code `0.1.17` and Plannotator `0.29.56` (workflow `v19`). Windows and Linux are untested.
+- Tested on macOS with T3 Code `0.1.17` and Plannotator `0.29.56` (workflow `v20`). Windows and Linux are untested.
 - The Console runs locally (loopback bind, tailnet-only via `tailscale serve`), protects API calls with a token cookie and Host/Origin checks, serves only run artifacts, and renders HTML mockups in sandboxed frames.
 - Plannotator runs with sharing, telemetry, web reading, and its AI helper disabled. Agent steps send code to the providers configured in T3 Code.
 

@@ -73,6 +73,10 @@ test("shipped model profiles are valid after inherits, a broken one is not", () 
   assert.match(validateProfile(sameOk), /allowSameModelCheck/);
   const cfgSameBad = structuredClone(full); cfgSameBad.allowSameModelCheck = "yes";
   assert.match(validateConfig(cfgSameBad), /allowSameModelCheck/);
+  const cfgMergeOk = structuredClone(full); cfgMergeOk.merge = false;
+  assert.equal(validateConfig(cfgMergeOk), null);
+  const cfgMergeBad = structuredClone(full); cfgMergeBad.merge = "no";
+  assert.match(validateConfig(cfgMergeBad), /merge/);
 });
 
 test("a profile saved as its diff from the parent merges back to what was edited", () => {
