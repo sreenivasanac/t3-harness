@@ -45,7 +45,7 @@ test("Claude and Antigravity's Claude both out: Astra 6.3, then Neon", () => {
     antigravity: [{ id: "3p-5h", usedPercent: 100, resetsAt: LATER }, { id: "gemini-5h", usedPercent: 10, resetsAt: LATER }],
   });
   assert.equal(pickModel({ primary: fable, role: "design", fallbacks, t3Home, now: NOW }).model.model, "gpt-6.3-astra");
-  const marks = [{ key: "codex/all", resetAt: LATER }];
+  const marks = [{ key: "codex/all", resetAt: LATER }, { key: "cursor/all", resetAt: LATER }];
   assert.equal(pickModel({ primary: fable, role: "design", fallbacks, t3Home, marks, now: NOW }).model.model, "gemini-4-neon");
 });
 
@@ -59,7 +59,12 @@ test("Neon out: Fable, then Astra 6.3", () => {
   const t3Home = home({ antigravity: [{ id: "gemini-weekly", usedPercent: 100, resetsAt: LATER }] });
   assert.equal(pickModel({ primary: neon, role: "plan", fallbacks, t3Home, now: NOW }).model.model, "claude-fable-5-2");
   const marks = [{ key: "claudeAgent/fable", resetAt: LATER }];
-  assert.equal(pickModel({ primary: neon, role: "plan", fallbacks, t3Home, marks, now: NOW }).model.model, "gpt-6.3-astra");
+  const grok = pickModel({ primary: neon, role: "plan", fallbacks, t3Home, marks, now: NOW });
+  assert.equal(grok.model.instanceId, "cursor");
+  assert.equal(grok.model.model, "gpt-6.3-astra");
+  const codex = pickModel({ primary: neon, role: "plan", fallbacks, t3Home, marks: [...marks, { key: "cursor/all", resetAt: LATER }], now: NOW });
+  assert.equal(codex.model.instanceId, "codex");
+  assert.equal(codex.model.model, "gpt-6.3-astra");
 });
 
 test("Antigravity's Gemini windows don't stop its Claude models", () => {
@@ -88,7 +93,7 @@ test("a full window whose reset has passed counts as quota", () => {
 
 test("nothing with quota gives null", () => {
   const t3Home = home({ antigravity: [{ id: "gemini-5h", usedPercent: 100, resetsAt: LATER }, { id: "3p-5h", usedPercent: 100, resetsAt: LATER }], claudeAgent: [{ id: "five_hour", usedPercent: 100, resetsAt: LATER }], codex: [{ id: "primary", usedPercent: 100, resetsAt: LATER }] });
-  assert.equal(pickModel({ primary: neon, role: "plan", fallbacks, t3Home, now: NOW }), null);
+  assert.equal(pickModel({ primary: neon, role: "plan", fallbacks, t3Home, marks: [{ key: "cursor/all", resetAt: LATER }], now: NOW }), null);
 });
 
 test("hit details take the full window's reset, else wait an hour", () => {
@@ -106,9 +111,9 @@ test("limit messages from each provider are recognised; a crash is not", () => {
 
 test("earliest reset: the first allowed model back, or null when every model is excluded", () => {
   const t3Home = home({ antigravity: [{ id: "gemini-5h", usedPercent: 100, resetsAt: LATER }, { id: "3p-5h", usedPercent: 100, resetsAt: LATER }], claudeAgent: [{ id: "five_hour", usedPercent: 100, resetsAt: "2026-12-20T13:00:00.000Z" }], codex: [{ id: "primary", usedPercent: 100, resetsAt: LATER }] });
-  assert.equal(earliestReset({ primary: neon, role: "plan", fallbacks, t3Home, now: NOW }), "2026-12-20T13:00:00.000Z");
+  assert.equal(earliestReset({ primary: neon, role: "plan", fallbacks, t3Home, marks: [{ key: "cursor/all", resetAt: LATER }], now: NOW }), "2026-12-20T13:00:00.000Z");
   const all = candidatesFor(neon, "review", fallbacks).map((c) => c.model);
-  assert.equal(earliestReset({ primary: neon, role: "review", fallbacks, exclude: all, t3Home, now: NOW }), null);
+  assert.equal(earliestReset({ primary: neon, role: "review", fallbacks, exclude: all, t3Home, marks: [{ key: "cursor/all", resetAt: LATER }], now: NOW }), null);
 });
 
 test("workflow code never calls the t3 CLI synchronously (it runs inside the T3 server and would block it)", () => {
@@ -129,16 +134,17 @@ const DEC20 = {
 
 test("an orchestrator out of Neon, Fable and Astra goes on to the wide pool (Opus on the subscription)", () => {
   const orchestrator = { instanceId: "antigravity", model: "gemini-pro-orchestrator-neon" };
-  const p = pickModel({ primary: orchestrator, role: "thread", fallbacks, t3Home: home(DEC20), now: NOW });
+  const p = pickModel({ primary: orchestrator, role: "thread", fallbacks, t3Home: home(DEC20), marks: [{ key: "cursor/all", resetAt: LATER }], now: NOW });
   assert.equal(p.model.instanceId, "claudeAgent");
   assert.equal(p.model.model, "claude-opus-5-6");
 });
 
 test("a reviewer never uses the model that finished the build, and uses other builders only as a last resort", () => {
-  const both = pickModel({ primary: neon, role: "review", fallbacks, exclude: ["gpt-6.3-astra"], avoid: ["claude-fable-5-2", "claude-opus-5-6"], t3Home: home(DEC20), now: NOW });
+  const marks = [{ key: "cursor/all", resetAt: LATER }];
+  const both = pickModel({ primary: neon, role: "review", fallbacks, exclude: ["gpt-6.3-astra"], avoid: ["claude-fable-5-2", "claude-opus-5-6"], t3Home: home(DEC20), marks, now: NOW });
   assert.equal(both.model.model, "claude-sonnet-5-5", "a model that did not build comes before one that helped");
   const onlyBuilders = home({ ...DEC20, claudeAgent: [{ id: "seven_day_fable", usedPercent: 100, resetsAt: LATER }] });
-  const last = pickModel({ primary: neon, role: "review", fallbacks, exclude: ["gpt-6.3-astra", "claude-sonnet-5-5"], avoid: ["claude-opus-5-6"], t3Home: onlyBuilders, now: NOW });
+  const last = pickModel({ primary: neon, role: "review", fallbacks, exclude: ["gpt-6.3-astra", "claude-sonnet-5-5"], avoid: ["claude-opus-5-6"], t3Home: onlyBuilders, marks, now: NOW });
   assert.equal(last.model.model, "claude-opus-5-6");
   assert.match(last.why, /helped build/);
 });

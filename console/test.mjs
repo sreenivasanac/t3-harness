@@ -48,10 +48,8 @@ test("new settings validate, and older harness files still pass", () => {
   assert.equal(validateConfig(over), null);
   over.roles.nope = {};
   assert.match(validateConfig(over), /nope/);
-  const guarded = structuredClone(full); guarded.hotZones = ["src/auth/**"]; guarded.checks = ["pnpm test"];
+  const guarded = structuredClone(full); guarded.checks = ["pnpm test"];
   assert.equal(validateConfig(guarded), null);
-  guarded.hotZones = "src/auth/**";
-  assert.match(validateConfig(guarded), /hotZones/);
   const badChecks = structuredClone(full); badChecks.checks = [123];
   assert.match(validateConfig(badChecks), /checks/);
 });
@@ -59,7 +57,7 @@ test("new settings validate, and older harness files still pass", () => {
 test("shipped model profiles are valid after inherits, a broken one is not", () => {
   for (const n of Object.keys(profiles)) assert.equal(validateProfile(effectiveProfile(n)), null, n);
   const q = effectiveProfile("quick");
-  assert.equal(q.roles.memory.model, "claude-sonnet-5-5");
+  assert.equal(q.roles.memory.model, "gemini-4-neon");
   assert.deepEqual(q.roles.plan, profiles.default.roles.plan); // inherited whole
   const bad = structuredClone(profiles.default); bad.roles.test.model = "";
   assert.match(validateProfile(bad), /test/);

@@ -1,9 +1,9 @@
-// Multi-model coding harness (v18):
-//   triage -> preflight -> explore -> clarify -> plan (proofs + access manifest) -> decisions -> plan check -> mockups/options -> approval
-//   -> access-gate (checks all keys/CLIs/binaries upfront) -> build (worktree) -> simplify -> deterministic checks
-//   -> cross-vendor review/fix loop (fresh fixer worktrees, max 2 rounds) -> out-of-scope fixes -> CodeRabbit -> UI polish
-//   -> test/fix loop (visual/video/audio proofs) -> CodeRabbit Verify (opt-in) -> parallel security+risk & project memory
-//   -> PR -> exact-commit merge -> deploy
+// Multi-model coding harness (v19):
+//   triage -> preflight -> explore -> clarify (playback + visuals) -> plan (8 sections + proofs + access manifest) -> decisions -> plan check -> mockups/options -> approval
+//   -> access-gate (upfront keys/CLIs/binaries) -> build (worktree, Karpathy rules + ZERO_RUN guard) -> simplify (opt-in / >=400 lines) -> deterministic checks
+//   -> cross-vendor review/fix loop (fresh fixer worktrees, max 2 rounds) -> out-of-scope fixes -> CodeRabbit -> UI polish (opt-in)
+//   -> test/fix loop (visual grading + targeted round 2 + cold-start + proofs) -> CodeRabbit Verify (opt-in, Carrots) -> security+risk
+//   -> PR -> exact-commit merge -> deploy -> project memory (learn) -> gated long-run self-reflection (reflect)
 // Every code-changing step comes before the test loop, so the commit that was tested is the one that ships. The one
 // exception: serious CodeRabbit comments on the pull request are fixed and checked again before the merge.
 //
@@ -12,7 +12,7 @@
 //   ~/.t3/harness/harnesses/<name>.json       which profile, stages on/off, loop limits
 //   ~/.t3/harness/prompts/<step>.md           prompt per step ({{placeholders}}; common.md is prepended)
 //   ~/.t3/harness/fallbacks.json              stand-in models for a model that hits its 5-hour or weekly limit
-//   <project>/.t3/harness.json                per project: { "harness": "quick", "models": "v5", "deploy": false, ...overrides }
+//   <project>/.t3/harness.json                per project: { "harness": "quick", "models": "neon", "deploy": false, ...overrides }
 //   <project>/.t3/harness/prompts/<step>.md   per-project prompt override
 //   ~/.agents/projects/<project folder name>/ project memory (knowledge.md, testing.md, preferences.md, settings.json)
 //
@@ -36,9 +36,9 @@ import { join, resolve, dirname, basename } from "node:path";
 import { pickModel, earliestReset, readFallbacks, threadModel, hitDetails, knownOut, label as modelLabel } from "./lib/model-limits.mjs";
 import { threadLimit, configureThread, notifyThread, workflowShow } from "./lib/t3-cli.mjs";
 import { addFindings, seriousComments, seriousInReviews } from "./lib/findings.mjs";
-import { runReport } from "./lib/run-report.mjs";
+import { runReport, buildReflectDigest } from "./lib/run-report.mjs";
 import { readQuietHours, quietAt, decision, decisionsList } from "./lib/owner-away.mjs";
-import { diffGrowthExceeded, parseServicesYaml, formatServicesNote, detectChecks, readinessWarnings, parseCodeRabbitOutput, formatMetricRow, checkAccessManifest, resolveArtifactLink } from "./lib/guards.mjs";
+import { diffGrowthExceeded, parseServicesYaml, formatServicesNote, detectChecks, readinessWarnings, parseCodeRabbitOutput, formatMetricRow, checkAccessManifest, resolveArtifactLink, detectZeroTestsRun, shouldReflectRun } from "./lib/guards.mjs";
 
 const { workflow, step, agent, ask, sleep, stop, title, tags, subject, store, pullRequests, within } = T3;
 
@@ -80,18 +80,19 @@ const LOCKER_WEBHOOK_URL = (() => {
   return null;
 })();
 const CONSOLE_LINK = [{ label: "Open in Harness Console", url: CONSOLE_URL }];
-const PROMPTS = ["common", "triage", "explore", "clarify", "plan", "plancheck", "design", "build", "review", "fix", "simplify", "polish", "test", "verify", "coderabbit", "risk", "pr", "mergecheck", "deploy", "learn"];
+const PROMPTS = ["common", "triage", "explore", "clarify", "plan", "plancheck", "design", "build", "review", "fix", "simplify", "polish", "test", "verify", "coderabbit", "risk", "pr", "mergecheck", "deploy", "learn", "reflect"];
 // Roles every profile must have, and the role whose model a missing optional one borrows.
 const ROLES = ["explore", "plan", "design", "build", "review", "test"];
 // review2: the second reviewer on high-risk plans, from the risk scorer's vendor unless a profile names one.
 // planReview2: the second plan checker when a harness asks for two (limits.planCheckers), so three vendors see the plan.
 // triage: the cheap model that picks the preset; profiles without one use the explore model.
-const ROLE_FALLBACK = { planReview: "review", polish: "review", risk: "review", review2: "risk", memory: "explore", planReview2: "risk", triage: "explore" };
+// reflect: long-run self-reflection, borrowing the plan role (Gemini 4 Neon on default and neon profiles).
+const ROLE_FALLBACK = { planReview: "review", polish: "review", risk: "review", review2: "risk", memory: "explore", planReview2: "risk", triage: "explore", reflect: "plan" };
 const DEFAULT_PROFILE = "default";
 // The task types triage sorts a task into; the triage prompt maps each to a preset.
 const TASK_TYPES = ["new-app", "live-app-change", "redesign", "library-design", "setup", "bug-fix", "small-fix"];
 // Minimum build diff size (added + deleted lines) before running the optional simplify pass.
-const SIMPLIFY_MIN_LINES = 80;
+const SIMPLIFY_MIN_LINES = 400;
 // Append-only run outcome log in project memory for regret-free merge tracking.
 const METRICS_FILE = "metrics.jsonl";
 // Maximum output characters kept per deterministic check command (head + tail).
@@ -242,8 +243,11 @@ async function runProjectChecks(worktreePath, commands) {
   let allOk = true;
   for (const command of commands) {
     const r = await runSh(command, worktreePath, CHECK_TIMEOUT_MS);
-    if (!r.ok) allOk = false;
-    results.push({ command, exitCode: r.code, output: clipOutput(`${r.stdout}\n${r.stderr}`) });
+    const combined = `${r.stdout}\n${r.stderr}`;
+    const zeroRun = r.ok && detectZeroTestsRun(command, combined);
+    if (!r.ok || zeroRun) allOk = false;
+    const msg = zeroRun ? `[ZERO_RUN] test command exited 0 but executed 0 tests\n${combined}` : combined;
+    results.push({ command, exitCode: zeroRun ? 1 : r.code, output: clipOutput(msg) });
   }
   return { ok: allOk, results };
 }
@@ -368,6 +372,12 @@ function setupRun(payload, runId, routed) {
     if (!file) throw new Error(`missing prompt ${p}.md`);
     prompts[p] = readFileSync(file, "utf8");
   }
+  const optionalPrompt = (fileName) => {
+    const f = [join(project, ".t3", "harness", "prompts", fileName), join(HARNESS_HOME, "prompts", fileName)].find(existsSync);
+    return f ? readFileSync(f, "utf8") : "";
+  };
+  const paperDesign = optionalPrompt("paper-design.md");
+  const paperBuild = optionalPrompt("paper-build.md");
   // The presets on this machine with their descriptions, and the project's notes, for triage.
   // A preset file that does not parse is left off the list, so it cannot break a run that does not use it.
   const presets = readdirSync(join(HARNESS_HOME, "harnesses")).filter((f) => /^[a-z0-9][a-z0-9-]*\.json$/.test(f)).flatMap((f) => {
@@ -393,6 +403,7 @@ function setupRun(payload, runId, routed) {
   return {
     project, name, artifacts, memory, sharedMemory: SHARED_MEMORY, date: new Date().toISOString().slice(0, 10), baseRef, harness,
     config: JSON.stringify(config), settings: JSON.stringify(readJson(join(memory, SETTINGS_FILE))), prompts,
+    paperDesign, paperBuild,
     presets, notes, chosen: !!(routed ?? payload.harness ?? local.harness),
     checks, servicesNote,
   };
@@ -546,7 +557,7 @@ function cleanup(project, paths) {
   return removed;
 }
 
-// Writes the run's time and tokens per step to its folder and returns the one-line summary. Asynchronous: the t3
+// Writes the run's time and tokens per step to its folder and returns summary metrics. Asynchronous: the t3
 // command asks this same server.
 async function usageReport(runId, artifacts) {
   const { run, steps } = await workflowShow(runId);
@@ -555,10 +566,39 @@ async function usageReport(runId, artifacts) {
     const raw = execFileSync("sqlite3", ["-readonly", "-json", T3_STATE_DB, `select payload_json from orchestration_v2_projection_provider_turns where thread_id = '${safe}'`], { encoding: "utf8", timeout: 30_000, maxBuffer: 64 * 1024 * 1024 });
     return raw.trim() ? JSON.parse(raw).map((r) => JSON.parse(r.payload_json)) : [];
   };
-  const { line, table } = runReport({ run, steps, turnsOf });
+  const { line, table, activeMinutes, agentSteps } = runReport({ run, steps, turnsOf });
   const file = join(artifacts, REPORT_FILE);
   writeFileSync(file, `# Time and tokens of this run\n\n${line}.\n\n${table}\n`);
-  return `${line} (${file})`;
+  return { line: `${line} (${file})`, file, activeMinutes, agentSteps };
+}
+
+async function writeReflectDigest({ runId, artifacts, harness, projectName, results, prUrl, merged, deployedUrl }) {
+  const { run, steps } = await workflowShow(runId);
+  const turnsOf = (threadId) => {
+    const safe = threadId.replace(/'/g, "''");
+    try {
+      const raw = execFileSync("sqlite3", ["-readonly", "-json", T3_STATE_DB, `select payload_json from orchestration_v2_projection_provider_turns where thread_id = '${safe}'`], { encoding: "utf8", timeout: 30_000, maxBuffer: 64 * 1024 * 1024 });
+      return raw.trim() ? JSON.parse(raw).map((r) => JSON.parse(r.payload_json)) : [];
+    } catch { return []; }
+  };
+  const failedItemsOf = (threadId) => {
+    const safe = threadId.replace(/'/g, "''");
+    try {
+      const since = Number.isFinite(Date.parse(run.startedAt)) ? new Date(Date.parse(run.startedAt)).toISOString().replace(/'/g, "''") : "";
+      const sinceClause = since ? ` and updated_at >= '${since}'` : "";
+      const raw = execFileSync("sqlite3", ["-readonly", "-json", T3_STATE_DB, `select payload_json from orchestration_v2_projection_turn_items where thread_id = '${safe}' and status = 'failed' and type in ('command_execution','dynamic_tool','file_change','file_search')${sinceClause}`], { encoding: "utf8", timeout: 30_000, maxBuffer: 32 * 1024 * 1024 });
+      return raw.trim() ? JSON.parse(raw).map((r) => {
+        const p = JSON.parse(r.payload_json);
+        return { tool: p.toolName || p.toolNonExecutionKind || "command", output: typeof p.output === "string" ? p.output : JSON.stringify(p.output ?? "") };
+      }) : [];
+    } catch { return []; }
+  };
+  const dismissedPath = join(AGENTS_HOME, "retro", "dismissed.md");
+  const dismissedText = existsSync(dismissedPath) ? readFileSync(dismissedPath, "utf8") : "";
+  const body = buildReflectDigest({ run, steps, turnsOf, failedItemsOf, harness, projectName, results, dismissedText, prUrl, merged, deployedUrl });
+  const digestPath = join(artifacts, "reflect-digest.md");
+  writeFileSync(digestPath, `${body}\n`);
+  return digestPath;
 }
 
 // CodeRabbit's critical and major comments on a pull request. Its check passes even when it left some.
@@ -573,12 +613,12 @@ async function prComments(url) {
   return [...seriousComments(comments), ...seriousInReviews(reviews)];
 }
 
-// The steps a config runs, in order, for the triage card ("explore, plan, build, review x3, ...").
+// The steps a config runs, in order, for the triage card ("explore, plan, build, simplify, review x2, ...").
 function stepsOf(c, skip = []) {
   const on = (s) => c.stages?.[s] !== false && !skip.includes(s);
   const after = on("build")
-    ? ["build", c.limits?.reviewRounds > 0 && `review x${c.limits.reviewRounds}`, on("simplify") && "simplify", on("coderabbit") && "CodeRabbit",
-       on("polish") && "polish", c.limits?.testRounds > 0 && "test", on("verify") && "Verify", on("memory") && "memory", on("pr") && "PR", on("merge") && "merge", on("deploy") && "deploy"]
+    ? ["build", on("simplify") && "simplify", c.limits?.reviewRounds > 0 && `review x${c.limits.reviewRounds}`, on("coderabbit") && "CodeRabbit",
+       on("polish") && "polish", c.limits?.testRounds > 0 && "test", on("verify") && "Verify", on("pr") && "PR", on("merge") && "merge", on("deploy") && "deploy", on("memory") && "memory", on("reflect") && "reflect"]
     : [on("planApproval") && "Plannotator review"];
   const checkers = (c.limits?.planCheckers ?? 1) >= 2 ? "plan check x2" : "plan check";
   return ["explore", on("clarify") && "questions", "plan", on("decisions") && "decisions", on("planCheck") && checkers, on("design") && "mockups",
@@ -599,6 +639,8 @@ const Setup = Schema.Struct({
   config: Schema.String,
   settings: Schema.String,
   prompts: Schema.Record(Schema.String, Schema.String),
+  paperDesign: Schema.String,
+  paperBuild: Schema.String,
   presets: Schema.Array(Schema.Struct({ name: Schema.String, description: Schema.String })),
   notes: Schema.String,
   // True when the run, the project file or triage named the harness: triage then does not run (again).
@@ -652,6 +694,7 @@ const TriageOut = Schema.Struct({
   preset: Schema.String,
   // Stages of that preset to turn off for this task (only off: triage never adds a step).
   skip: Schema.Array(Schema.String),
+  confident: Schema.optional(Schema.Boolean),
   why: Schema.String,
 });
 const Option_ = Schema.Struct({ label: Schema.String, description: Schema.String, recommended: Schema.Boolean, link: Schema.optional(Schema.String) });
@@ -666,7 +709,7 @@ const Question = Schema.Struct({
 });
 // A question a step after planning may put to the owner when it hits a real unknown.
 const LaterQuestion = Schema.Struct({ question: Schema.String, why: Schema.String, options: Schema.Array(Option_) });
-const ClarifyOut = Schema.Struct({ questions: Schema.Array(Question), assumptions: Schema.Array(Schema.String) });
+const ClarifyOut = Schema.Struct({ understanding: Schema.optional(Schema.String), questions: Schema.Array(Question), assumptions: Schema.Array(Schema.String) });
 const VariantOption = Schema.Struct({ key: Schema.String, title: Schema.String, description: Schema.String, recommended: Schema.Boolean, link: Schema.String });
 const VariantChoice = Schema.Struct({ key: Schema.String, title: Schema.String, question: Schema.String, options: Schema.Array(VariantOption) });
 const Platform = Schema.Literals(["web", "ios", "android", "expo", "macos", "cli", "library", "other"]);
@@ -765,6 +808,9 @@ const SaveOut = Schema.Struct({ saved: Schema.Number, file: Schema.String });
 const Summary = Schema.Struct({ summary: Schema.String });
 const CodeRabbitOut = Schema.Struct({ summary: Schema.String, blockers: Schema.Number, worktree: Schema.optional(Schema.NullOr(Schema.String)) });
 const LearnOut = Schema.Struct({ summary: Schema.String, suggestedChecks: Schema.Array(Schema.String) });
+const UsageOut = Schema.Struct({ line: Schema.String, file: Schema.String, activeMinutes: Schema.Number, agentSteps: Schema.Number });
+const ReflectGateOut = Schema.Struct({ run: Schema.Boolean, reason: Schema.String });
+const ReflectOut = Schema.Struct({ proposalsCount: Schema.Number, reportPath: Schema.String, inboxUrl: Schema.NullOr(Schema.String), summary: Schema.String });
 // The second opinion on a merge the harness has doubts about, taken at night.
 const MergeCheckOut = Schema.Struct({
   verdict: Schema.Literals(["merge", "hold"]),
@@ -790,7 +836,7 @@ const LimitMark = Schema.Struct({ resetAt: Schema.String, seenAt: Schema.String 
 workflow(
   "harness",
   {
-    version: 18,
+    version: 19,
     payload: Schema.Struct({
       project: Schema.String,
       task: Schema.String,
@@ -804,6 +850,8 @@ workflow(
       autopilot: Schema.optional(Schema.Boolean),
       // false: stop after merge, never deploy.
       deploy: Schema.optional(Schema.Boolean),
+      // true: force end-of-run self-reflection even on a short run.
+      reflect: Schema.optional(Schema.Boolean),
       // Build to merge one run at a time: true locks this repository, a name locks every run that gives that name.
       lock: Schema.optional(Schema.Union([Schema.Boolean, Schema.String])),
       // A thread (usually the orchestrator that started the run) to message when the run asks the owner something,
@@ -894,7 +942,7 @@ workflow(
     // The other reviewer's model on the high-risk plans that get two: the one picked for it this round, else its
     // profile's, so one model doesn't review twice.
     const reviewerOn = new Map(); // review or review2 -> the model picked for it in this round
-    let effectivePlanRisk = null; // bumped by hot-zone paths after build
+    let effectivePlanRisk = null;
     const otherReviewer = (role) => {
       const other = { review: "review2", review2: "review" }[role];
       const model = other && (effectivePlanRisk ?? plan.value.risk) === "high" ? reviewerOn.get(other) ?? roleOf(other)?.model : null;
@@ -1119,11 +1167,11 @@ workflow(
     const tellAsk = (name, text) => tell(`ask-${name}`, `Harness run ${run.id} is waiting for the owner: ${text}\nIt is the owner's to answer (T3 Needs you, or the Harness Console); don't answer it yourself unless the owner told you to.`);
     // The questions of one round in a single message, with their options, so the owner can be asked all at once.
     // Returns true when it was sent; the cards then open one after another without a message each.
-    const tellRound = (name, questions) =>
+    const tellRound = (name, questions, header = "") =>
       Effect.gen(function* () {
         if (questions.length < 2 || (yield* ownerMode(`round-${name}`)).by) return false;
         const listed = questions.map((q, i) => `${i + 1}. ${q.question}\n${q.options.map((o) => `   - ${o.label}${o.recommended ? " (recommended)" : ""}: ${String(o.description).slice(0, 200)}`).join("\n")}`);
-        yield* tellAsk(name, `${questions.length} questions, listed here once. Their cards open one after another, in this order.\n${listed.join("\n")}`);
+        yield* tellAsk(name, `${header ? `${header}\n\n` : ""}${questions.length} questions, listed here once. Their cards open one after another, in this order.\n${listed.join("\n")}`);
         return true;
       });
     // Every question goes through here. Returns { by, time } when the harness must answer it, or { answer }, an Option
@@ -1217,15 +1265,19 @@ workflow(
         let routed = yield* routeTo(picked);
         let skip = t.value.skip.filter((s) => s in JSON.parse(routed.config).stages && !PROTECTED_STAGES.includes(s));
         const steps = stepsOf(JSON.parse(routed.config), skip);
-        const said = yield* choose("triage-pick", "triage", `Running ${picked}: ${steps}. Change?`, { taskType: t.value.taskType, why: t.value.why, preset: picked, skip }, [
-          { value: `Run ${picked}`, description: `Recommended. ${t.value.taskType}: ${t.value.why}`, recommended: true },
-          ...setup.presets.filter((p) => p.name !== picked).map((p) => ({ value: p.name, description: p.description })),
-          { value: "Stop", description: "End this run" },
-        ]);
-        if (said?.choice === "Stop") return yield* stop("stopped at triage");
-        if (said && known.includes(said.choice)) { routed = yield* routeTo(said.choice); skip = []; }
-        // Back to the first preset after triage wrote another's config.json: write it again, so the Console's record matches.
-        if (routed === setup && picked !== setup.harness) routed = yield* step("setup-restore", { returns: Setup }, Effect.sync(() => setupRun(payload, run.id, setup.harness)));
+        if (t.value.confident === false) {
+          const said = yield* choose("triage-pick", "triage", `Running ${picked}: ${steps}. Change?`, { taskType: t.value.taskType, why: t.value.why, preset: picked, skip }, [
+            { value: `Run ${picked}`, description: `Recommended. ${t.value.taskType}: ${t.value.why}`, recommended: true },
+            ...setup.presets.filter((p) => p.name !== picked).map((p) => ({ value: p.name, description: p.description })),
+            { value: "Stop", description: "End this run" },
+          ]);
+          if (said?.choice === "Stop") return yield* stop("stopped at triage");
+          if (said && known.includes(said.choice)) { routed = yield* routeTo(said.choice); skip = []; }
+          // Back to the first preset after triage wrote another's config.json: write it again, so the Console's record matches.
+          if (routed === setup && picked !== setup.harness) routed = yield* step("setup-restore", { returns: Setup }, Effect.sync(() => setupRun(payload, run.id, setup.harness)));
+        } else {
+          yield* tell("triage-auto", `Harness run ${run.id} auto-selected preset \`${picked}\` (${t.value.taskType}: ${t.value.why}). Steps: ${steps}.`);
+        }
         setup = routed;
         cfg = JSON.parse(setup.config);
         for (const s of skip) cfg.stages[s] = false;
@@ -1272,10 +1324,15 @@ workflow(
       const clarify = yield* must("clarify", { thread: explore.thread, brief: brief("clarify"), returns: ClarifyOut, timeout: "1 hour" });
       const answers = [];
       const questions = clarify.value.questions;
-      const told = yield* tellRound("clarify", questions);
-      for (const [i, q] of questions.entries()) answers.push(yield* askOne(`clarify-${i + 1}`, "clarify", q, told));
+      const understanding = clarify.value.understanding?.trim() ?? "";
+      const told = yield* tellRound("clarify", questions, understanding ? `Understanding: ${understanding}` : "");
+      for (const [i, q] of questions.entries()) {
+        const cardQ = i === 0 && understanding ? { ...q, why: `Understanding: ${understanding}\n\n${q.why}` } : q;
+        answers.push(yield* askOne(`clarify-${i + 1}`, "clarify", cardQ, told));
+      }
       const assumed = clarify.value.assumptions.map((a) => `- ${a}`).join("\n");
       clarifications =
+        (understanding ? `Understanding playback:\n${understanding}\n\n` : "") +
         (answers.length ? `The owner answered these clarifying questions; follow the answers:\n${answers.join("\n")}\n` : "") +
         (assumed ? `\nAssumptions taken without asking (the owner may override them at approval):\n${assumed}\n` : "");
     }
@@ -1370,6 +1427,7 @@ workflow(
           plan_path: plan.value.planPath,
           design_mode: existing ? "existing-ui" : "new-ui",
           design_in: cfg.designIn === "paper" ? "paper" : "html",
+          paper_notes: cfg.designIn === "paper" ? render(setup.paperDesign, { artifacts: setup.artifacts }) : "",
           notes: notes ? `Owner notes on the previous version, apply them:\n${notes}` : "",
         });
         design = designThread
@@ -1469,10 +1527,10 @@ workflow(
 
     // Design-doc runs end here: the approved plan is the deliverable.
     if (stages.build === false) {
-      const usage = yield* step.try("usage", { returns: Schema.String }, Effect.promise(() => usageReport(run.id, setup.artifacts)));
+      const usage = yield* step.try("usage", { returns: UsageOut }, Effect.promise(() => usageReport(run.id, setup.artifacts)));
       return {
         models: cfg.models, plan: plan.value.planPath, mockups: design ? design.value.indexPath : null, buildNotes, decidedForYou, notRun, modelSwaps,
-        time: usage.outcome === "done" ? usage.value : "not reported",
+        time: usage.outcome === "done" ? usage.value.line : "not reported",
         artifacts: setup.artifacts,
       };
     }
@@ -1535,7 +1593,7 @@ workflow(
     let build = yield* must("build", {
       ...newThread("build"),
       // cfg.buildNotes: a preset's standing note for the builder (setup: changes outside the repository are the task).
-      brief: brief("build", { ...planVars, build_notes: [cfg.buildNotes, buildNotes && `The owner approved the plan with these notes; follow them:\n${buildNotes}`].filter(Boolean).join("\n\n") }),
+      brief: brief("build", { ...planVars, paper_notes: design?.value?.paperFileId ? setup.paperBuild : "", build_notes: [cfg.buildNotes, buildNotes && `The owner approved the plan with these notes; follow them:\n${buildNotes}`].filter(Boolean).join("\n\n") }),
       workspace: { type: "worktree", baseRef: setup.baseRef },
       returns: BuildOut,
       timeout: "6 hours",
@@ -1617,9 +1675,11 @@ workflow(
       yield* maybe("simplify", { thread: buildThread, brief: brief("simplify"), returns: Summary, timeout: "1 hour" });
     }
 
+    let reworkEvents = 0;
     // 3c. Deterministic checks (typecheck / lint / test) before spending review tokens.
     let checksRes = yield* runChecks("checks-build");
     if (!checksRes.ok) {
+      reworkEvents += 1;
       yield* fix("fix-checks-build", "deterministic checks failed after build", formatCheckFailures(checksRes));
       checksRes = yield* runChecks("checks-build-2");
       if (!checksRes.ok) unchecked.push(...checksRes.results.filter((r) => r.exitCode !== 0).map((r) => `check failed: ${r.command} (exit ${r.exitCode})`));
@@ -1687,7 +1747,7 @@ workflow(
       return lines.length ? `Already recorded outside this task, with what was decided. Leave these out of \`outOfScope\`, in any wording:\n${lines.join("\n")}` : "";
     };
 
-    // Effective risk (planner rating floored by hot-zone paths): low gets one round; high gets two vendors each round.
+    // Effective risk (planner rating): low gets one round; high gets two vendors each round.
     const reviewRounds = effectivePlanRisk === "low" ? Math.min(1, cfg.limits.reviewRounds) : cfg.limits.reviewRounds;
     let prevReviewSha = branchProblem ? setup.baseRef : yield* step("review-sha-0", { returns: Schema.String }, Effect.sync(() => git(project, ["rev-parse", `refs/heads/${branch}`])));
     const reviewer = (name, role, r) =>
@@ -1695,7 +1755,6 @@ workflow(
         ...newThread(role),
         brief: brief("review", {
           ...planVars, round: r, branch, previous, known: knownScope(),
-          security_focus: "",
           checks_summary: checksSummary(),
           round_scope: r >= 2
             ? `Round ${r} focus: first verify round ${r - 1}'s findings against the code, then review ONLY the new diff since round ${r - 1} (\`git diff ${prevReviewSha}...HEAD\`) for regressions. Do not re-open unchanged lines from round 1 unless a new bug was introduced.`
@@ -1733,6 +1792,7 @@ workflow(
       yield* handleScope(`setup-r${r}`, outside.filter((x) => x.setup), true);
       const open = review.value.findings.filter((f) => f.severity !== "minor");
       if (review.value.verdict === "clean" || open.length === 0) break;
+      reworkEvents += 1;
       const fixed = yield* fix(`fix-review-${r}`, `review round ${r}`, JSON.stringify(review.value.findings, null, 2));
       if (!fixed.changed) {
         const msg = `review round ${r}: fixer made no commits; stopping loop (${fixed.value.summary.slice(0, 120)})`;
@@ -1829,6 +1889,7 @@ workflow(
       }
       scope.push(...(test.value.outOfScope ?? []));
       if (test.value.status !== "FAILED" || test.value.failures.length === 0) break;
+      reworkEvents += 1;
       const fixedTest = yield* fix(`fix-test-${t}`, `test round ${t}`, `${test.value.failures.join("\n")}\n\nFull report: ${test.value.reportPath}`);
       if (!fixedTest.changed) {
         scopeLog.push(`- test round ${t}: fixer made no commits; stopping loop`);
@@ -1852,9 +1913,9 @@ workflow(
     if (stages.verify && plan.value.hasUi && platform === "web" && settings.verify !== false) {
       verify = yield* maybe("verify", { ...newThread("test"), brief: brief("verify", { branch, setup_allowed: "no" }), workspace: { type: "worktree", baseRef: branch }, returns: VerifyOut, timeout: "1 hour" });
       if (verify && verify.value.status === "not-onboarded") {
-        const said = yield* choose("verify-onboard", "verify", `Set up CodeRabbit Verify for ${setup.name}? It tests the web app in a browser after each run.`, { project }, [
-          { value: "Set it up", description: "Recommended. About 15 minutes once; free during its beta", recommended: true },
-          { value: "Not for this project", description: "Never ask again for this project" },
+        const said = yield* choose("verify-onboard", "verify", `Set up CodeRabbit Verify for ${setup.name}? Runs consume paid Carrots under CodeRabbit Agent.`, { project }, [
+          { value: "Not for this project", description: "Recommended. Skip Verify (Verify consumes paid Carrots separate from review allowance)", recommended: true },
+          { value: "Set it up", description: "About 15 minutes once via CLI; requires Verify enabled + Carrot balance under CodeRabbit Agent" },
         ]);
         if (said?.choice === "Set it up") {
           verify = yield* maybe("verify-setup", { thread: verify.thread, brief: brief("verify", { branch, setup_allowed: "yes" }), returns: VerifyOut, timeout: "1 hour" });
@@ -1911,15 +1972,10 @@ workflow(
       clarifications ? `Owner's answers before planning:\n${clarifications}` : "",
     ].filter(Boolean).join("\n\n");
 
-    // 11 & 12. Risk description and project memory run in parallel (both read `results`).
-    const [risk, learned] = yield* Effect.all([
-      stages.pr
-        ? maybe("risk", { ...newThread("risk"), brief: brief("risk", { ...planVars, branch, results }), workspace: { type: "worktree", baseRef: branch }, returns: RiskOut, timeout: "1 hour" })
-        : Effect.succeed(null),
-      stages.memory
-        ? maybe("learn", { ...newThread("memory"), brief: brief("learn", { results: `${results}\n\nRun files: ${setup.artifacts}` }), returns: LearnOut, timeout: "1 hour" })
-        : Effect.succeed(null),
-    ], { concurrency: 2 });
+    // 11. Security & risk description runs before PR so its body feeds the PR.
+    const risk = stages.pr
+      ? yield* maybe("risk", { ...newThread("risk"), brief: brief("risk", { ...planVars, branch, results }), workspace: { type: "worktree", baseRef: branch }, returns: RiskOut, timeout: "1 hour" })
+      : null;
     if (risk?.value?.worktree) yield* guardReadOnly("risk", risk.value.worktree);
 
     // 13. Pull request, merge and deploy: no question unless something failed.
@@ -2027,6 +2083,7 @@ workflow(
           const first = yield* comments("pr-comments");
           if (first.outcome === "failed") hold = `CodeRabbit's comments on the pull request could not be read (${first.reason})`;
           else if (first.value.length > 0) {
+            reworkEvents += 1;
             const prBeforeSha = yield* step("sha0-pr-comments", { returns: Schema.String }, Effect.sync(() => git(project, ["rev-parse", `refs/heads/${branch}`])));
             const answered = yield* must("fix-pr-comments", {
               ...newThread("build"),
@@ -2119,11 +2176,24 @@ workflow(
       }
     }
 
-    // 14. Clean up worktrees, then report how long the run took.
+    // 14. Post-deploy project memory, cleanup, metrics, and gated long-run self-reflection.
+    const finalResults = [
+      results,
+      prUrl ? `PR: ${prUrl} (merged: ${merged})` : "",
+      prCommentNote ? `PR CodeRabbit fixes: ${prCommentNote}` : "",
+      deployed ? `Deploy: ${deployed.status} ${deployed.url} (${deployed.summary})` : "",
+    ].filter(Boolean).join("\n\n");
+    const learned = stages.memory
+      ? yield* maybe("learn", { ...newThread("memory"), brief: brief("learn", { results: `${finalResults}\n\nRun files: ${setup.artifacts}` }), returns: LearnOut, timeout: "1 hour" })
+      : null;
+
     if (merged) worktrees.push(build.value.worktreePath);
     if (design?.value.worktree) worktrees.push(design.value.worktree);
     yield* step.try("cleanup", { returns: Schema.Array(Schema.String) }, Effect.sync(() => cleanup(project, [...new Set(worktrees)])));
-    const usage = yield* step.try("usage", { returns: Schema.String }, Effect.promise(() => usageReport(run.id, setup.artifacts)));
+    const usage = yield* step.try("usage", { returns: UsageOut }, Effect.promise(() => usageReport(run.id, setup.artifacts)));
+    const activeMinutes = usage.outcome === "done" ? usage.value.activeMinutes : 0;
+    const agentSteps = usage.outcome === "done" ? usage.value.agentSteps : 0;
+    const totalRework = reworkEvents + modelSwaps.length + notRun.length + (test && test.value.status !== "PASSED" ? 1 : 0);
     yield* step.try("metrics", { returns: Schema.Void }, Effect.sync(() => {
       appendFileSync(join(setup.memory, METRICS_FILE), `${formatMetricRow({
         runId: run.id, date: setup.date, harness: setup.harness, taskType: triageTaskType,
@@ -2131,8 +2201,44 @@ workflow(
         testStatus: test ? test.value.status : null,
         reviewVerdict: review ? review.value.verdict : null,
         notRunCount: notRun.length, decidedCount: decidedForYou.length, swapsCount: modelSwaps.length,
+        activeMinutes, agentSteps, reworkEvents: totalRework,
       })}\n`);
     }));
+
+    let reflection = null;
+    let reflectAttempted = false;
+    if (payload.reflect === true || stages.reflect !== false) {
+      const gate = yield* step("reflect-gate", { returns: ReflectGateOut }, Effect.sync(() => shouldReflectRun({
+        harness: setup.harness, activeMinutes, agentSteps, reworkEvents: totalRework, diffLines: buildDiffLines, force: payload.reflect === true,
+      })));
+      if (gate.run) {
+        const digestStep = yield* step.try("reflect-digest", { returns: Schema.String }, Effect.promise(() => writeReflectDigest({
+          runId: run.id, artifacts: setup.artifacts, harness: setup.harness, projectName: setup.name,
+          results: finalResults, prUrl, merged, deployedUrl: deployed?.url ?? null,
+        })));
+        if (digestStep.outcome === "done") {
+          reflectAttempted = true;
+          const ref = yield* maybe("reflect", {
+            ...newThread("reflect"),
+            brief: brief("reflect", { digest_path: digestStep.value, pr: prUrl ?? "none", merged: String(merged), deployed_url: deployed?.url ?? "none" }),
+            returns: ReflectOut,
+            timeout: "1 hour",
+          });
+          if (ref) {
+            reflection = ref.value;
+            if (reflection.proposalsCount > 0 && reflection.inboxUrl) {
+              yield* tell("reflect-done", `Harness run ${run.id} reflection posted ${reflection.proposalsCount} proposal(s) to Plannotator Inbox: ${reflection.inboxUrl}`);
+            }
+          }
+        }
+      }
+    }
+
+    let finalUsage = usage;
+    if (reflectAttempted) {
+      finalUsage = yield* step.try("usage-final", { returns: UsageOut }, Effect.promise(() => usageReport(run.id, setup.artifacts)));
+    }
+
     // The list opens with how the run came out: a merge decided at night can still stop on a failed check.
     if (decidedForYou.length) {
       const outcome = [
@@ -2163,11 +2269,12 @@ workflow(
       modelSwaps,
       memory: learned ? learned.value.summary : null,
       suggestedChecks: learned ? learned.value.suggestedChecks : [],
+      reflection,
       pr: prUrl,
       prComments: prCommentNote,
       merged,
       deployed,
-      time: usage.outcome === "done" ? usage.value : "not reported",
+      time: finalUsage.outcome === "done" ? finalUsage.value.line : "not reported",
       artifacts: setup.artifacts,
     };
     });

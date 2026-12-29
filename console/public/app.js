@@ -436,7 +436,7 @@ async function viewModels() {
   let cfg = null, meta = {};
   const editor = h("div", {}), error = h("p", { class: "error", role: "alert" }), picker = h("div", { class: "row" });
   fill(main, h("h1", {}, "Models"), h("p", { class: "lede" }, "Model profiles: the model, effort and permission mode of each step. A harness, a project or one run picks a profile by name."), picker, editor);
-  if (!name) return void fill(editor, h("p", { class: "muted" }, "No model profiles yet. ./install.sh copies the shipped ones (default, quick, v5) to ~/.t3/harness/models."));
+  if (!name) return void fill(editor, h("p", { class: "muted" }, "No model profiles yet. ./install.sh copies the shipped ones (default, quick, neon) to ~/.t3/harness/models."));
   const draw = () => {
     const description = h("input", { type: "text", value: meta.description ?? "", "aria-label": "Description", style: "width:100%", oninput: (e) => (meta.description = e.target.value) });
     const saveAs = h("input", { type: "text", placeholder: "new-profile-name", "aria-label": "New profile name" });

@@ -1,6 +1,6 @@
 # t3-harness
 
-A multi-model coding harness and software factory for [T3 Code](https://github.com/pingdotgg/t3code) (`v17`). Give it a task and it handles clarifying questions, cross-model planning, UI mockups, an upfront API-key check, isolated builds, code review, real-user visual and audio QA, security checks, exact-commit merges, and deploys.
+A multi-model coding harness and software factory for [T3 Code](https://github.com/pingdotgg/t3code) (`v19`). Give it a task and it handles clarifying questions, cross-model planning, UI mockups, an upfront API-key check, isolated builds, code review, real-user visual and audio QA, security checks, exact-commit merges, deploys, and gated self-reflection on long runs.
 
 [Visual tour](#console-and-review-views) | [How it works](#how-it-works) | [Presets and models](#presets-and-default-models) | [Quick start](#quick-start) | [Architecture reference](docs/ARCHITECTURE.md)
 
@@ -31,8 +31,9 @@ flowchart LR
   A["1. Brief & Clarify<br/>ask only what changes the plan"] --> B["2. Plan, Check & Design<br/>proof table, access list, mockups"]
   B --> C["3. Access Gate & Build<br/>verify keys upfront, isolated worktree"]
   C --> D["4. Review & CodeRabbit<br/>fresh fixer worktrees, impact triage"]
-  D --> E["5. Real-User QA & Proof<br/>screenshots, MP4 video, audio checks"]
+  D --> E["5. Real-User QA & Proof<br/>visual grading, MP4 video, audio checks"]
   E --> F["6. Security, Merge & Deploy<br/>OWASP check, exact-SHA merge, live test"]
+  F --> G["7. Learn & Reflect<br/>post-deploy memory, long-run Inbox"]
 ```
 
 For step-by-step details, safety guards, config examples, and repository layout, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
@@ -41,7 +42,7 @@ For step-by-step details, safety guards, config examples, and repository layout,
 
 | Preset | Best for | Behavior |
 |---|---|---|
-| `full` | Features, new apps, redesigns | Full pipeline with mockups, access gate, up to 2 review rounds, QA proofs, security review, PR, merge, and web deploy |
+| `full` | Features, new apps, redesigns | Full pipeline with mockups, access gate, up to 2 review rounds, QA with visual grading and targeted round 2, security review, PR, merge, web deploy, post-deploy memory, and gated long-run self-reflection (`simplify`, `polish`, and Carrot-billed `verify` are opt-in) |
 | `quick` | Small local changes | Skips approval, mockups, CodeRabbit, and PR; leaves changes on a local branch |
 | `bug` | Regressions and bugs | Repro-first failing test before editing, cross-vendor review, CodeRabbit, QA, PR, merge |
 | `design-doc` | Specs and architecture | Clarify, plan, 2-model plan check, Plannotator approval; stops before build |
@@ -54,7 +55,7 @@ Default model profile (`default.json`):
 - **Review 1, plan check 2:** GPT-6.3 Astra (`cursor` / Grok Build)
 - **Triage:** Claude Haiku 5.5 (`claudeAgent`)
 
-Also ships `quick` (Sonnet 5.5 memory) and `neon` (Gemini Neon across all roles with fresh read-only checkers). Stand-in models live in `fallbacks.json` and automatically swap when an account hits its 5-hour or weekly quota.
+Also ships `quick` (Gemini 4 Neon memory) and `neon` (Gemini Neon across all roles with fresh read-only checkers). Stand-in models live in `fallbacks.json` (preferring `cursor` / Grok Build Astra before `codex` Astra) and automatically swap when an account hits its 5-hour or weekly quota.
 
 ## Quick start
 
@@ -75,19 +76,21 @@ t3 workflow start harness \
   --key my-run-$(date +%s)
 ```
 
-Pass `"models": "neon"` or `"harness": "quick"` to override defaults, `"deploy": false` to stop after merge, or `"notifyThread": "<id>"` when starting from an orchestrator thread.
+Pass `"models": "neon"` or `"harness": "quick"` to override defaults, `"deploy": false` to stop after merge, `"reflect": true` to force end-of-run reflection on shorter runs, or `"notifyThread": "<id>"` when starting from an orchestrator thread.
 
 On macOS, `install.sh` registers the Console LaunchAgent (`:4317`), publishes it over Tailscale HTTPS when available, and rotates replaced files into `~/.t3/backups/install-<timestamp>/` (keeping the 5 newest). Pass `UPDATE=1 ./install.sh` to overwrite modified local presets or prompts.
 
 ## Mobile and unattended runs
 
 - Question cards, the Harness Console, and Plannotator reviews use your machine's Tailscale HTTPS URL (`https://<host>.ts.net:4317`) automatically when Tailscale is available, with loopback fallback.
+- Zero-test runs (`ZERO_RUN`) fail deterministic checks even when a runner exits 0. Routine triage auto-proceeds when confident and asks only on uncertain picks.
 - Missing required API keys, CLI logins, or binaries pause at `access-gate` before `build` starts and never auto-skip overnight. Deposit secrets through `~/.locker/keys.txt` or the Tailscale locker webhook (`:4319/deposit`) instead of pasting them in chat.
 - During quiet hours (22:00-08:00 PT by default, editable in `~/.t3/harness/quiet-hours.json`), routine questions take their recommended option and record every choice in `decided-for-you.md`. Doubtful merges go to an independent model; tracked secrets wait for you.
+- Long `full` runs (25+ active minutes, 8+ agent steps, or 2+ rework events with 150+ diff lines) run a read-only `reflect` step after deploy and send up to 5 concrete, deduplicated proposals to Plannotator Inbox over Tailscale HTTPS.
 
 ## Status and privacy
 
-- Tested on macOS with T3 Code `0.1.17` and Plannotator `0.29.56` (`v17`). Windows and Linux are untested.
+- Tested on macOS with T3 Code `0.1.17` and Plannotator `0.29.56` (workflow `v19`). Windows and Linux are untested.
 - The Console runs locally (loopback bind, tailnet-only via `tailscale serve`), protects API calls with a token cookie and Host/Origin checks, serves only run artifacts, and renders HTML mockups in sandboxed frames.
 - Plannotator runs with sharing, telemetry, web reading, and its AI helper disabled. Agent steps send code to the providers configured in T3 Code.
 

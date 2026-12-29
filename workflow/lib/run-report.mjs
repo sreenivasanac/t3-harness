@@ -34,7 +34,53 @@ export function runReport({ run, steps, turnsOf, now = new Date().toISOString() 
     const used = tokens ? `${count(tokens.input)} (${count(tokens.cached)}) | ${count(tokens.output)}${tokens.partial ? ", part not reported" : ""}` : "not reported | not reported";
     return `| ${s.name} | ${models.join(", ")} | ${duration(ms(s.startedAt, end))} | ${used} |`;
   });
-  const line = `${duration(ms(run.startedAt, now))} in all, ${duration(owner)} of it waiting for the owner`;
+  const totalMs = ms(run.startedAt, now);
+  const activeMinutes = Math.max(0, Math.round((totalMs - owner) / 60_000));
+  const line = `${duration(totalMs)} in all, ${duration(owner)} of it waiting for the owner`;
   const table = ["| Step | Model | Time | Input tokens (cached) | Output tokens |", "|---|---|---|---|---|", ...rows].join("\n");
-  return { line, table };
+  return { line, table, activeMinutes, agentSteps: rows.length };
+}
+
+// Same key families as ~/.agents/skills/retro/scripts/digest.py so secrets never reach reflect digests.
+const SECRET_RE = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)|sk-ant-[\w-]{20,}|\bsk-(?:proj-|svcacct-|admin-)?[\w-]{32,}|\bxai-[A-Za-z0-9]{40,}|\bgh[pousr]_[A-Za-z0-9]{36,}|github_pat_\w{50,}|\bAIza[\w-]{35}|\bAKIA[0-9A-Z]{16}|\bxox[abprs]-[\w-]{10,}|\bglpat-[\w-]{20,}|\b(?:sk|rk)_live_\w{20,}|\bops_[\w-]{40,}|(?:['"]?\b[A-Z0-9_]*(?:API_?KEY|SECRET|TOKEN|PASSWORD|AUTH_?CONFIG)[A-Z0-9_]*['"]?\s*[=:]\s*)(?:'(?!\[redacted|<x>\b|null\b|none\b|true\b|false\b|undefined\b)[^'\r\n]{4,}'|"(?!\[redacted|<x>\b|null\b|none\b|true\b|false\b|undefined\b)(?:\\.|[^"\\\r\n]){4,}"|\{[^\r\n]{2,}\}|(?!\[redacted|<x>\b|null\b|none\b|true\b|false\b|undefined\b)[^\s,'"}\]]{4,})/gi;
+export const redactSecrets = (text) => String(text ?? "").replace(SECRET_RE, "[redacted key]");
+
+const normalizeErr = (err) => {
+  const first = redactSecrets(String(err ?? "")).trim().split("\n")[0].slice(0, 200);
+  return first.replace(/\/[\w\-./~@+]+/g, "<path>").replace(/\d+/g, "N").replace(/"[^"]*"|`[^`]*`/g, "<x>").slice(0, 140);
+};
+
+// Bounded, secret-redacted reflection dossier for long-run self-reflection (<= 24,000 chars).
+export function buildReflectDigest({
+  run, steps, turnsOf, failedItemsOf = () => [], harness = "full", projectName = "",
+  results = "", dismissedText = "", prUrl = null, merged = false, deployedUrl = null,
+  now = new Date().toISOString(),
+}) {
+  const { line, table, activeMinutes, agentSteps } = runReport({ run, steps, turnsOf, now });
+  const retries = steps.filter((s) => s.name?.includes("~") || s.name?.endsWith("!") || s.status === "failed");
+  const retryLines = retries.map((s) => `- \`${s.name}\` (${s.kind}): ${s.status}${s.detail ? ` — ${normalizeErr(s.detail)}` : ""}`).slice(0, 30);
+
+  const failCounts = new Map();
+  const seenThreads = new Set();
+  for (const s of steps) {
+    if (!s.threadId || seenThreads.has(s.threadId)) continue;
+    seenThreads.add(s.threadId);
+    for (const item of failedItemsOf(s.threadId) ?? []) {
+      const key = `${item.tool || "command"}: ${normalizeErr(item.output)}`;
+      failCounts.set(key, (failCounts.get(key) ?? 0) + 1);
+    }
+  }
+  const topFails = [...failCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 25).map(([k, n]) => `- x${n} ${k}`);
+
+  const dismissed = redactSecrets(dismissedText).trim().slice(0, 4000);
+  const parts = [
+    `# Reflection digest — ${projectName || "project"} (${run.runId ?? run.id ?? "run"})`,
+    `- Preset: ${harness}\n- PR: ${prUrl ?? "none"} (merged: ${merged})\n- Deploy: ${deployedUrl ?? "none"}\n- Time: ${line} (${activeMinutes}m active, ${agentSteps} agent steps)`,
+    `## Time and tokens\n\n${table}`,
+    retryLines.length ? `## Retries, fallbacks, and failures\n\n${retryLines.join("\n")}` : "## Retries, fallbacks, and failures\n\nNone.",
+    topFails.length ? `## Top failed tool/command outputs\n\n${topFails.join("\n")}` : "## Top failed tool/command outputs\n\nNone.",
+    `## Run results summary\n\n${redactSecrets(results).slice(0, 8000)}`,
+    dismissed ? `## Previously dismissed proposals (do not re-propose)\n\n${dismissed}` : "",
+  ].filter(Boolean);
+  return redactSecrets(parts.join("\n\n")).slice(0, 24000);
 }

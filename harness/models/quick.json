@@ -1,7 +1,10 @@
 {
-  "description": "The default models, with Sonnet 5.5 writing project memory so quick runs learn cheaply.",
+  "description": "The default models, with Gemini 4 Neon writing project memory so quick runs save Claude quota.",
   "inherits": "default",
   "roles": {
-    "memory": { "instanceId": "claudeAgent", "model": "claude-sonnet-5-5", "options": [{ "id": "effort", "value": "medium" }] }
+    "memory": { "instanceId": "antigravity", "model": "gemini-4-neon", "options": [{ "id": "thought_level", "value": "medium" }] }
+  },
+  "runtimeModes": {
+    "memory": "full-access"
   }
 }

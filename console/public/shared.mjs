@@ -2,19 +2,19 @@
 // so the browser loads this same file and `node --test console/test.mjs` covers it.
 
 // Roles live in model profiles (~/.t3/harness/models/<name>.json), apart from the harness settings.
-export const ROLES = ["triage", "explore", "plan", "planReview", "planReview2", "design", "build", "review", "review2", "polish", "test", "risk", "memory"];
+export const ROLES = ["triage", "explore", "plan", "planReview", "planReview2", "design", "build", "review", "review2", "polish", "test", "risk", "memory", "reflect"];
 // A profile may leave these out: the workflow then uses the fallback role's model (same as workflow/harness.ts).
-export const ROLE_FALLBACK = { planReview: "review", polish: "review", risk: "review", review2: "risk", memory: "explore", planReview2: "risk", triage: "explore" };
+export const ROLE_FALLBACK = { planReview: "review", polish: "review", risk: "review", review2: "risk", memory: "explore", planReview2: "risk", triage: "explore", reflect: "plan" };
 export const OPTIONAL_ROLES = Object.keys(ROLE_FALLBACK);
 export const RUNTIME_MODES = ["auto", "auto-accept-edits", "approval-required", "full-access"];
-export const STAGES = ["triage", "clarify", "decisions", "planCheck", "planApproval", "design", "build", "simplify", "coderabbit", "polish", "verify", "memory", "pr", "merge", "deploy"];
+export const STAGES = ["triage", "clarify", "decisions", "planCheck", "planApproval", "design", "build", "simplify", "coderabbit", "polish", "verify", "memory", "pr", "merge", "deploy", "reflect"];
 // planCheckers and laterQuestions may be left out (the workflow then uses 1 and 3).
-// Stages added in v8: a harness file written before them leaves them out, and the workflow reads that as on.
-export const NEW_STAGES = ["triage", "build"];
+// Stages added after initial presets: an older harness file leaves them out, and the workflow reads that as on.
+export const NEW_STAGES = ["triage", "build", "reflect"];
 export const LIMITS = ["planVersions", "reviewRounds", "testRounds", "testQuestions", "laterQuestions", "planCheckers"];
 const OPTIONAL_LIMITS = ["laterQuestions", "planCheckers"];
 export const DESIGN_IN = ["html", "paper"];
-export const PROMPTS = ["common", "triage", "explore", "clarify", "plan", "plancheck", "design", "build", "review", "fix", "simplify", "polish", "test", "verify", "coderabbit", "risk", "pr", "mergecheck", "deploy", "learn"];
+export const PROMPTS = ["common", "triage", "explore", "clarify", "plan", "plancheck", "design", "build", "review", "fix", "simplify", "polish", "test", "verify", "coderabbit", "risk", "pr", "mergecheck", "deploy", "learn", "reflect"];
 // T3 caps nothing we know of, but a huge reason is unreadable on a question card; the full text is saved beside the plan.
 export const MAX_REASON = 20000;
 
@@ -73,7 +73,6 @@ export function validateConfig(cfg) {
   if (cfg.autopilot !== undefined && typeof cfg.autopilot !== "boolean") return "autopilot must be on or off";
   if (cfg.allowSameModelCheck !== undefined && typeof cfg.allowSameModelCheck !== "boolean") return "allowSameModelCheck must be on or off";
   if (cfg.deploy !== undefined && typeof cfg.deploy !== "boolean") return "deploy must be on or off";
-  if (cfg.hotZones !== undefined && (!Array.isArray(cfg.hotZones) || cfg.hotZones.some((x) => typeof x !== "string"))) return "hotZones must be a list of globs";
   if (cfg.checks !== undefined && (!Array.isArray(cfg.checks) || cfg.checks.some((x) => typeof x !== "string"))) return "checks must be a list of commands";
   for (const l of LIMITS) {
     const n = cfg.limits?.[l];
@@ -234,11 +233,12 @@ export const WORKFLOW_STEPS = [
   { id: "test", label: "Test, fixed by the builder", kind: "agent", stage: null, role: "test", prompt: "test", match: "must(`test-" },
   { id: "verify", label: "CodeRabbit Verify (web)", kind: "agent", stage: "verify", role: "test", prompt: "verify", match: 'maybe("verify"' },
   { id: "risk", label: "Security & risk review", kind: "agent", stage: "pr", role: "risk", prompt: "risk", match: 'maybe("risk"' },
-  { id: "learn", label: "Project memory", kind: "agent", stage: "memory", role: "memory", prompt: "learn", match: 'maybe("learn"' },
   { id: "pr", label: "Pull request", kind: "agent", stage: "pr", role: "build", prompt: "pr", match: 'must("pr"' },
   { id: "mergecheck", label: "Second opinion on a doubtful merge (at night)", kind: "agent", stage: "merge", role: "review", prompt: "mergecheck", match: 'brief("mergecheck"' },
   { id: "merge", label: "Merge", kind: "code", stage: "merge", role: null, prompt: null, match: 'step("merge"' },
   { id: "deploy", label: "Deploy (web)", kind: "agent", stage: "deploy", role: "build", prompt: "deploy", match: 'maybe("deploy"' },
+  { id: "learn", label: "Project memory", kind: "agent", stage: "memory", role: "memory", prompt: "learn", match: 'maybe("learn"' },
+  { id: "reflect", label: "Self-reflection on long runs", kind: "agent", stage: "reflect", role: "reflect", prompt: "reflect", match: 'maybe("reflect"' },
 ];
 
 // The model a role runs with in an effective profile: its own, or its fallback's (workflow's roleOf/modeOf).

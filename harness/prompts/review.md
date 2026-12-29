@@ -17,7 +17,7 @@ Scope hygiene:
 - {{checks_summary}}
 - Skip findings only when the linter or typechecker check that catches them ran and passed in this run; otherwise report them.
 - Judge only the diff, code, and plan — never read other sessions' transcripts in `~/.claude/projects`.
-- Flag silent fake fallbacks (such as `setInterval`-simulated playback or placeholder ASCII bytes masquerading as media) and stubs or in-memory doubles masking untested real entry points as `blocking`.
+- Flag silent fake fallbacks (such as `setInterval`-simulated playback or placeholder ASCII bytes masquerading as media), `ZERO_RUN` suites (0 tests executed), and stubs or in-memory doubles masking untested real entry points as `blocking`. Flag speculative over-abstraction or unrelated refactors as `major` when they bloat the diff.
 
 Severity, judged on how often the case really happens and how bad it is: `blocking` means it would fail a test, break the main flow, ship a fake fallback, or lose data or secrets; `major` should be fixed; "could be better" is `minor`. Drop 1-in-10,000 speculative edge cases and cosmetic nits that would add complexity on small/indie apps (<100 users). Each blocking or major finding carries a `repro`: the command, test or steps that show it, which you ran. When you could only read it, write "unproven (read only)". Every blocking or major finding quotes the exact line that causes it, with file and line number; one you cannot point to that way is `minor`.
 

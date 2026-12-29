@@ -1,6 +1,6 @@
 ## Step: update project memory
 
-The run is over. Update the project's memory in `{{memory}}` so the next run starts knowing what this one had to find out. Every step of every later run reads these files, and so does any agent working on this project.
+The run is finished (including PR, merge, and deploy when enabled). Update the project's memory in `{{memory}}` so the next run starts knowing what this one had to find out, including the live deploy URL, final merge outcome, and any durable post-PR lessons. Every step of every later run reads these files, and so does any agent working on this project.
 
 What happened in this run:
 

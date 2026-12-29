@@ -18,6 +18,6 @@ Sort the task into one type ({{task_types}}) and pick the preset for it:
 The presets on this machine:
 {{presets}}
 
-Name only a preset from that list. In `skip`, list stages of the picked preset this task does not need (names from: {{stage_names}}); leave it empty when unsure. Never skip `pr`, `merge` or `coderabbit` for a change to a live app. In `why`, one sentence the owner reads on the card: what the task is and why this preset fits.
+Name only a preset from that list. In `skip`, list stages of the picked preset this task does not need (names from: {{stage_names}}); leave it empty when unsure. Never skip `pr`, `merge` or `coderabbit` for a change to a live app. Set `confident` true when the task type and preset are clear (the run proceeds without stopping to ask); set it false only when genuinely ambiguous and worth confirming with the owner first. In `why`, one sentence the owner reads on the card or summary: what the task is and why this preset fits.
 
-Return `taskType`, `preset`, `skip` and `why`.
+Return `taskType`, `preset`, `skip`, `confident` and `why`.

@@ -1,5 +1,5 @@
 {
-  "description": "Full software factory (v17): explore, clarify, plan with functional proofs & access manifest, tightened plan check, mockups, approval, access gate, isolated build, simplify, cross-vendor review (max 2 rounds), CodeRabbit, polish, real-user QA with visual/video/audio proof, Security & Risk review, PR, merge, deploy, memory.",
+  "description": "Full software factory (v19): explore, clarify with playback & visuals, streamlined 8-section plan, tightened plan check, mockups, approval, access gate, isolated build (Karpathy rules + ZERO_RUN guard), cross-vendor review (max 2 rounds), CodeRabbit, real-user QA with visual grading & targeted round 2, Security & Risk review, PR, merge, deploy, post-deploy memory, and gated long-run self-reflection.",
   "models": "default",
   "designIn": "html",
   "stages": {
@@ -10,14 +10,15 @@
     "planApproval": true,
     "design": true,
     "build": true,
-    "simplify": true,
+    "simplify": false,
     "coderabbit": true,
-    "polish": true,
-    "verify": true,
+    "polish": false,
+    "verify": false,
     "memory": true,
     "pr": true,
     "merge": true,
-    "deploy": true
+    "deploy": true,
+    "reflect": true
   },
   "limits": {
     "planVersions": 6,

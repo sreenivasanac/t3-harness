@@ -10,6 +10,7 @@ Write every question for the owner, who has not read the code and is deciding fr
 - If a question only makes sense after an explanation, put that explanation in one sentence at the start of `why`.
 
 Return:
+- `understanding`: a short 2-to-4-sentence playback separating what the owner explicitly asked from what you inferred (shown with clarifying questions and passed into the plan so misunderstandings surface early).
 - `questions`: as many as genuinely change the plan (no artificial cap, and never add filler questions just to ask; 0 is valid when clear), most important first. Each has
   - `question`: one short sentence ending in a question mark,
   - `why`: what in the plan depends on it, one line,
