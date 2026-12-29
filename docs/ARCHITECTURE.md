@@ -1,4 +1,4 @@
-# t3-harness architecture and stage reference (v20)
+# t3-harness architecture and stage reference (v21)
 
 This document holds the detailed workflow stages, guards, config schemas, and file layout moved out of `README.md`.
 
@@ -61,7 +61,7 @@ flowchart TD
 
 ## Stage reference
 
-All orchestration lives in `workflow/harness.ts` (`version: 20`). Steps exchange typed `Schema.Struct` outputs, and owner questions pause cleanly through T3 Code's `ask` primitive so runs survive restarts.
+All orchestration lives in `workflow/harness.ts` (`version: 21`). Steps exchange typed `Schema.Struct` outputs, and owner questions pause cleanly through T3 Code's `ask` primitive so runs survive restarts.
 
 ### 1. Intake and setup
 
@@ -90,9 +90,9 @@ All orchestration lives in `workflow/harness.ts` (`version: 20`). Steps exchange
 | `access-gate` | Code step (+ owner) | Runs right after approval and before `build` (never auto-skipped at night). Checks `accessManifest` keys (`<project>/.env`, process env, `~/.agents/secrets.env`, never printing values), allowlisted CLI auth (`gh`, `coderabbit`, `gcloud`, `modal`, `wrangler`, `cf`), and binaries. Skips `requiredFor: "deploy"` when `deploy: false` or `merge: false`. Missing required items pause once with a batch list pointing to `~/.locker/keys.txt` or the Tailscale locker webhook (`:4319/deposit`). |
 | `build` | `build` (worktree) | Builds in a fresh git worktree from `baseRef` with the resolved `{{checks}}` list injected, using inline Karpathy rules (surgical changes, no speculative bloat, 3-failed-fixes rethink rule) and conditional `paper-build.md` when Paper is used. Runs the Functional Verification Plan, bans silent fake fallbacks, enforces `ZERO_RUN`, and confirms commits ahead of `baseRef`. |
 | `simplify` | `build` thread | Opt-in (`false` in `full.json`). When enabled, runs one cleanup pass before review on diffs of 400 or more changed lines (`SIMPLIFY_MIN_LINES = 400`). |
-| `checks-build` | Code step | Runs configured or auto-detected checks in the clean build worktree (HEAD unchanged), failing runs that exit 0 with zero executed tests (`ZERO_RUN`). One fix turn on failure. |
-| `review` + `fix` | `review` (+ `review2`) + fresh `build` | Up to `reviewRounds` (default 2; 1 on `low` risk; 2 vendors when `risk` is `high` and providers differ). Flags speculative over-abstraction and `ZERO_RUN` tests. Every fix turn runs in a fresh worktree, adds a regression test when applicable, follows the 3-failed-fixes rethink rule, and fast-forwards `branch` via `merge --ff-only`. Stops early if the fixer makes zero commits (no-edit rework guard) or if fixes trigger the diff-growth guard (`>= 200` lines and `> 1.5x` initial diff). |
-| `out-of-scope` | Code step + owner | Deduplicates side findings across rounds (max 6 per run; overflow goes to `follow-ups.json`). Clear fixes run without asking; trade-offs ask fix/save/ignore. |
+| `checks-build` | Code step | Runs configured or auto-detected checks in the clean build worktree (HEAD unchanged), failing runs that exit 0 with zero executed tests (`ZERO_RUN`). One fix turn on failure. If remaining failures are solely missing package scripts, asks the owner before dropping them for the run (never auto-dropped). |
+| `review` + `fix` | `review` (+ `review2`) + fresh `build` | Up to `reviewRounds` (default 2; 1 on `low` risk; 2 vendors when `risk` is `high` and providers differ, writing namespaced `review-<round>.json` and `review-<round>-b.json`). Default profile uses `full-access` for Cursor review roles so `pnpm`/test repros run while `guardReadOnlyWorktree` keeps worktrees clean. Flags speculative over-abstraction and `ZERO_RUN` tests. Every fix turn runs in a fresh worktree, adds a regression test when applicable, follows the 3-failed-fixes rethink rule, and fast-forwards `branch` via `merge --ff-only`. Stops early if the fixer makes zero commits (no-edit rework guard) or if fixes trigger the diff-growth guard (`>= 200` lines and `> 1.5x` initial diff). |
+| `out-of-scope` | Code step + owner | Deduplicates side findings across rounds (max 6 per run; overflow goes to `follow-ups.json`). Clear fixes run without asking; trade-offs ask fix/save/ignore. Choosing `Ignore` on a stale base check drops it from active checks for the rest of the run. |
 | `coderabbit` | Code step + fresh `build` | Runs `cr-review --deep --agent --committed` once against merge base. Skips the agent when 0 findings. Fixes follow impact x probability (skipping `Minor` nits on indie apps unless `<5`-line obvious bugs). |
 | `polish` | `polish` (UI only) | Opt-in (`false` in `full.json`); UI visual grading now runs inside `test` by default. When enabled, runs a single visual grading pass, one fix pass, and one re-shoot. |
 | `test` + `fix` | `test` (read-only) + fresh `build` | Fresh worktree (up to 2 rounds; round 2 is targeted to fixed failures and regressions). Enforces cold-start smoke test, UI visual grading, `ZERO_RUN`, and the Real Capability & Anti-Greenwash Gate (audio `readyState >= 2`, `duration > 0`, advancing `currentTime`, `ffprobe`, `volumedetect` mean volume > `-45 dB`, HTTP `206`; live API `<$0.05` smoke call; `device_open` for iOS/Android). Captures PNGs or H.264 MP4 (`<=20s`) + `2x3` contact sheet PNG in `test-<N>/`. Stops early if a fixer makes zero commits. |
@@ -173,7 +173,7 @@ services:
 ## Repository layout and installed paths
 
 ```text
-workflow/harness.ts             main T3 Code workflow (v20)
+workflow/harness.ts             main T3 Code workflow (v21)
 workflow/limit-watchdog.ts      5-minute quota watchdog, caffeinate reconciler, and outbox delivery (v3)
 workflow/lib/guards.mjs         accessManifest, ZERO_RUN, caffeinate, outbox filter, shouldReflectRun, diff-growth, services.yaml, check detection, CodeRabbit parser (+ tests)
 workflow/lib/owner-away.mjs     quiet hours, risk-ranked decided-for-you list (+ tests)

@@ -20,8 +20,9 @@ function tokensOf(turns, step, end) {
 }
 
 // run and steps come from `t3 workflow show --json`; turnsOf(threadId) gives T3's provider turns for a thread.
+// threadModelOf(threadId) provides a fallback model (string or { model }) when turns omit it (e.g. Cursor).
 // Returns { line, table }: one line for the run's result and the per-step table.
-export function runReport({ run, steps, turnsOf, now = new Date().toISOString() }) {
+export function runReport({ run, steps, turnsOf, threadModelOf = () => null, now = new Date().toISOString() }) {
   const done = steps.filter((s) => s.startedAt);
   const waits = done.filter((s) => s.kind === "ask").map((s) => [Date.parse(s.startedAt), Date.parse(s.endedAt ?? now)]).sort((a, b) => a[0] - b[0]);
   // Questions open at the same time count once.
@@ -30,7 +31,12 @@ export function runReport({ run, steps, turnsOf, now = new Date().toISOString() 
   for (const [from, to] of waits) { owner += Math.max(0, to - Math.max(from, until)); until = Math.max(until, to); }
   const rows = done.filter((s) => s.kind === "agent").map((s) => {
     const end = s.endedAt ?? now;
-    const { models, tokens } = s.threadId ? tokensOf(turnsOf(s.threadId), s, end) : { models: [], tokens: null };
+    let { models, tokens } = s.threadId ? tokensOf(turnsOf(s.threadId), s, end) : { models: [], tokens: null };
+    if (!models.length && s.threadId) {
+      const fb = threadModelOf(s.threadId);
+      const name = typeof fb === "string" ? fb : fb?.model;
+      if (name) models = [name];
+    }
     const used = tokens ? `${count(tokens.input)} (${count(tokens.cached)}) | ${count(tokens.output)}${tokens.partial ? ", part not reported" : ""}` : "not reported | not reported";
     return `| ${s.name} | ${models.join(", ")} | ${duration(ms(s.startedAt, end))} | ${used} |`;
   });
@@ -52,11 +58,11 @@ const normalizeErr = (err) => {
 
 // Bounded, secret-redacted reflection dossier for long-run self-reflection (<= 24,000 chars).
 export function buildReflectDigest({
-  run, steps, turnsOf, failedItemsOf = () => [], harness = "full", projectName = "",
+  run, steps, turnsOf, threadModelOf = () => null, failedItemsOf = () => [], harness = "full", projectName = "",
   results = "", dismissedText = "", prUrl = null, merged = false, deployedUrl = null,
   now = new Date().toISOString(),
 }) {
-  const { line, table, activeMinutes, agentSteps } = runReport({ run, steps, turnsOf, now });
+  const { line, table, activeMinutes, agentSteps } = runReport({ run, steps, turnsOf, threadModelOf, now });
   const retries = steps.filter((s) => s.name?.includes("~") || s.name?.endsWith("!") || s.status === "failed");
   const retryLines = retries.map((s) => `- \`${s.name}\` (${s.kind}): ${s.status}${s.detail ? ` — ${normalizeErr(s.detail)}` : ""}`).slice(0, 30);
 

@@ -74,3 +74,29 @@ test("redactSecrets and buildReflectDigest redact keys, deduplicate failures, an
   assert.match(digest, /old declined idea/);
   assert.ok(digest.length <= 24000);
 });
+
+test("runReport and buildReflectDigest fall back to threadModelOf when turns omit model", () => {
+  const steps = [
+    { name: "review-1", kind: "agent", threadId: "t-cursor", startedAt: at(0), endedAt: at(5) },
+    { name: "review-2", kind: "agent", threadId: "t-empty", startedAt: at(5), endedAt: at(10) },
+    { name: "build", kind: "agent", threadId: "t-opus", startedAt: at(10), endedAt: at(20) },
+  ];
+  const turnsOf = (id) => {
+    if (id === "t-cursor") return [{ startedAt: at(1), model: null, turnTokenUsage: { usageStatus: "unavailable" } }];
+    if (id === "t-empty") return [];
+    return [turn(11, 1000, 200)];
+  };
+  const threadModelOf = (id) => {
+    if (id === "t-cursor") return { instanceId: "cursor", model: "gpt-6.3-astra" };
+    if (id === "t-empty") return "gemini-4-neon";
+    return { instanceId: "claudeAgent", model: "should-not-override" };
+  };
+  const { table } = runReport({ run: { startedAt: at(0) }, steps, turnsOf, threadModelOf, now: at(20) });
+  assert.match(table, /\| review-1 \| gpt-6\.3-astra \| 5m \|/);
+  assert.match(table, /\| review-2 \| gemini-4-neon \| 5m \|/);
+  assert.match(table, /\| build \| opus \| 10m \|/);
+
+  const digest = buildReflectDigest({ run: { runId: "r2", startedAt: at(0) }, steps, turnsOf, threadModelOf, now: at(20) });
+  assert.match(digest, /\| review-1 \| gpt-6\.3-astra \| 5m \|/);
+  assert.match(digest, /\| review-2 \| gemini-4-neon \| 5m \|/);
+});
