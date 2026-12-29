@@ -586,6 +586,7 @@ export function startRunCaffeinate(harnessHome, runId, opts = {}) {
   }
   const spawner = opts.spawn ?? spawn;
   const child = spawner(CAFFEINATE_BIN, ["-ims", "-w", String(serverPid)], { detached: true, stdio: "ignore" });
+  child?.on?.("error", () => {});
   child?.unref?.();
   if (!child?.pid) return null;
   mkdirSync(dir, { recursive: true });

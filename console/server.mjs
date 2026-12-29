@@ -554,7 +554,7 @@ const routes = {
         // With build off (design-doc) the run ends after approval, so every later step is off too.
         const afterBuild = cfg.stages?.build === false && i > WORKFLOW_STEPS.findIndex((x) => x.id === "build");
         const offByDeps = (s.id === "deploy" && (cfg.deploy === false || cfg.merge === false))
-          || (s.id === "merge" && cfg.merge === false)
+          || (s.stage === "merge" && cfg.merge === false)
           || (s.id === "verify" && cfg.stages?.pr === false);
         const on = !afterBuild && (!s.stage || ((cfg.stages?.[s.stage] ?? NEW_STAGES.includes(s.stage)) && !offByDeps));
         const r = s.role ? roleIn(effective, s.role) : null;

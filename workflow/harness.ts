@@ -626,7 +626,7 @@ function stepsOf(c, skip = []) {
   const after = on("build")
     ? ["build", on("simplify") && "simplify", c.limits?.reviewRounds > 0 && `review x${c.limits.reviewRounds}`, on("coderabbit") && "CodeRabbit",
        on("polish") && "polish", c.limits?.testRounds > 0 && "test", on("pr") && "PR", on("pr") && on("verify") && "Verify",
-       on("merge") && c.merge !== false && "merge", on("deploy") && c.deploy !== false && "deploy", on("memory") && "memory", on("reflect") && "reflect"]
+       on("merge") && c.merge !== false && "merge", on("deploy") && c.merge !== false && c.deploy !== false && "deploy", on("memory") && "memory", on("reflect") && "reflect"]
     : [on("planApproval") && "Plannotator review"];
   const checkers = (c.limits?.planCheckers ?? 1) >= 2 ? "plan check x2" : "plan check";
   return ["explore", on("clarify") && "questions", "plan", on("decisions") && "decisions", on("planCheck") && checkers, on("design") && "mockups",

@@ -475,7 +475,7 @@ test("caffeinate lifecycle helpers guard platform, runId, PID reuse, and reconci
         const pid = nextPid++;
         alive.add(pid);
         spawned.push({ bin, args, spawnOpts, pid });
-        return { pid, unref() {} };
+        return { pid, unref() {}, on() {} };
       },
     };
 
@@ -483,6 +483,14 @@ test("caffeinate lifecycle helpers guard platform, runId, PID reuse, and reconci
     assert.equal(startRunCaffeinate(dir, "../escape", opts), null);
     assert.equal(stopRunCaffeinate(dir, "../escape", opts), false);
     assert.equal(spawned.length, 0);
+
+    // Async spawn failure (no pid, emits error) is swallowed instead of crashing the host.
+    let errorHandled = false;
+    assert.equal(startRunCaffeinate(dir, "run-err", {
+      ...opts,
+      spawn: () => ({ pid: undefined, unref() {}, on(ev, fn) { if (ev === "error") { fn(new Error("EPERM")); errorHandled = true; } } }),
+    }), null);
+    assert.equal(errorHandled, true);
 
     const pid1 = startRunCaffeinate(dir, "run-1", opts);
     assert.equal(pid1, 4200);
