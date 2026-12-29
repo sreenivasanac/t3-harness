@@ -9,8 +9,9 @@ The planner wrote `{{plan_path}}`. You are a different model. Check the plan bef
 Check, against the task, the owner's answers above and the code itself:
 - Facts about the code: every file, function, command, table or setting the plan names exists and behaves as the plan says. Open them.
 - Requirements & functional proofs: each thing the task asks for has an R-number and a real-capability proof in the Functional Verification Plan (not unit tests alone, no silent demo/timer fallbacks), and nothing the owner decided is contradicted.
+- Owner decision coverage: verify every clarification and decision answer above appears in **Owner decisions applied** and is reflected in the technical design (flag `blocking` or `major` if silently dropped or contradicted).
 - Access manifest & cost traps: `accessManifest` covers every API key, CLI login, binary (`ffmpeg`, etc.), hosting/IP constraint, and password format rule before build starts. Flag runaway loops, frequent polling/heartbeats, or unbudgeted API/LLM spend.
-- Failure paths: for each new flow, name one realistic way it fails in production. If that failure has no test, no error handling, and the user would not see it, the finding is blocking.
+- Failure paths & Review Focus: verify the plan names its top 3 non-obvious failure modes (**Review Focus**) with mitigations or checks; for each new flow, flag any realistic production failure with no test, no error handling, and no visible error.
 - Versions: each library or API version named is real and current (Context7 first).
 - Gaps: states the UI brief leaves out, data migration, what happens on failure, the "Must not break" check.
 - Size: anything built that the task does not need, or a simpler way the existing code already offers.

@@ -15,7 +15,8 @@
     "memory": true,
     "pr": false,
     "merge": false,
-    "deploy": false
+    "deploy": false,
+    "reflect": false
   },
   "limits": {
     "planVersions": 1,

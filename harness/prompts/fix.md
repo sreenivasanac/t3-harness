@@ -15,7 +15,8 @@ Triage every finding by impact x probability BEFORE touching code:
 - Push back with concrete evidence when a reviewer finding is wrong or not worth the added complexity.
 
 For each finding you fix:
-- Reproduce it first: rerun its repro, or for a test failure write a check that fails on it (the `diagnosing-bugs` skill). Fix the root cause with the smallest change, and rerun the repro to see it pass.
+- Reproduce it first: rerun its repro, or for a test/QA failure write a failing regression test before changing production code whenever the project has test infrastructure (the `diagnosing-bugs` skill). Fix the root cause with the smallest change, and rerun the repro and regression test to see them pass.
+- If three fix attempts fail on the same bug, stop patching symptoms and re-examine the root assumption or architecture before trying again.
 - If a finding comes back after an earlier fix, the earlier fix rested on a wrong assumption: name that assumption and check it before changing code again.
 - When the defect is one an agent could make again, leave the smallest check that catches it. Safety and validation checks stay strong.
 

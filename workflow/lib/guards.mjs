@@ -520,3 +520,29 @@ export function resolveArtifactLink(artifactsDir, raw) {
   if (!rel || rel.startsWith("..") || isAbsolute(rel)) return null;
   return target;
 }
+
+const TEST_CMD_RE = /\b(pytest|vitest|jest|mocha|playwright|bun\s+test|cargo\s+test|go\s+test)\b|\bnode\s+--test\b|\b(?:pnpm|npm)\s+(?:run\s+)?test(?::[\w-]+)?\b/i;
+
+// Flags test commands that exited 0 while running zero tests (anti-false-green guard).
+export function detectZeroTestsRun(command, output) {
+  const cmd = String(command ?? "");
+  if (!TEST_CMD_RE.test(cmd)) return false;
+  const text = String(output ?? "");
+  if (!text.trim()) return false;
+  if (/\bpytest\b/i.test(cmd) && /(collected 0 items|no tests ran)/i.test(text)) return true;
+  if (/\bnode\s+--test\b/i.test(cmd) && /^ℹ\s+tests\s+0$/m.test(text)) return true;
+  if (/(No test files found|No tests found|\bTests:\s+0 total\b|\bTest Files\s+0\b)/i.test(text)) return true;
+  if (/\bcargo\s+test\b/i.test(cmd) && /running 0 tests/i.test(text) && !/test result:\s*ok\.\s+[1-9]\d*\s+passed/i.test(text)) return true;
+  if (/\bgo\s+test\b/i.test(cmd) && /\[no test files\]/i.test(text) && !/^(?:ok\s+\S+|---\s+PASS:)/m.test(text)) return true;
+  return false;
+}
+
+// Balanced gate for end-of-run self-reflection: skips quick/bug/setup/design-doc and clean short runs.
+export function shouldReflectRun({ harness, activeMinutes = 0, agentSteps = 0, reworkEvents = 0, diffLines = 0, force = false } = {}) {
+  if (force === true) return { run: true, reason: "forced by run config" };
+  if (harness !== "full") return { run: false, reason: `preset "${harness}" skips reflection` };
+  if (activeMinutes >= 25) return { run: true, reason: `active work ${activeMinutes}m >= 25m` };
+  if (agentSteps >= 8) return { run: true, reason: `${agentSteps} agent steps >= 8` };
+  if (reworkEvents >= 2 && diffLines >= 150) return { run: true, reason: `${reworkEvents} rework events across ${diffLines} diff lines` };
+  return { run: false, reason: `short clean run (${activeMinutes}m active, ${agentSteps} agent steps, ${reworkEvents} rework, ${diffLines} lines)` };
+}

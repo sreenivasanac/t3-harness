@@ -8,6 +8,7 @@ import {
   diffGrowthExceeded,
   parseServicesYaml, formatServicesNote, detectChecks, readinessWarnings,
   parseCodeRabbitOutput, formatMetricRow, checkAccessManifest, resolveArtifactLink,
+  detectZeroTestsRun, shouldReflectRun,
 } from "./guards.mjs";
 
 test("diffGrowthExceeded catches runaway fix rounds without penalizing small diffs", () => {
@@ -385,4 +386,28 @@ test("resolveArtifactLink accepts run-local paths and non-loopback https URLs on
   assert.equal(resolveArtifactLink(base, "data:text/html,<script>1</script>"), null);
   assert.equal(resolveArtifactLink(base, ""), null);
   assert.equal(resolveArtifactLink(base, null), null);
+});
+
+test("detectZeroTestsRun catches zero-test green exits without flagging non-test or passing suites", () => {
+  assert.equal(detectZeroTestsRun("uv run pytest", "collected 0 items\nno tests ran in 0.01s"), true);
+  assert.equal(detectZeroTestsRun("node --test", "ℹ tests 0\nℹ pass 0\nℹ fail 0"), true);
+  assert.equal(detectZeroTestsRun("pnpm test", "No test files found, exiting with code 0"), true);
+  assert.equal(detectZeroTestsRun("pnpm run test:unit", "Test Files  0 passed\nTests  0 total"), true);
+  assert.equal(detectZeroTestsRun("cargo test", "running 0 tests\ntest result: ok. 0 passed; 0 failed"), true);
+  assert.equal(detectZeroTestsRun("cargo test", "running 0 tests\ntest result: ok. 0 passed\nrunning 3 tests\ntest result: ok. 3 passed; 0 failed"), false);
+  assert.equal(detectZeroTestsRun("go test ./...", "?   example.com/pkg\t[no test files]"), true);
+  assert.equal(detectZeroTestsRun("go test ./...", "?   example.com/empty\t[no test files]\nok  example.com/api\t0.12s"), false);
+  assert.equal(detectZeroTestsRun("pnpm run typecheck", "collected 0 items"), false);
+  assert.equal(detectZeroTestsRun("node --test", "ℹ tests 5\nℹ pass 5\nℹ fail 0"), false);
+});
+
+test("shouldReflectRun enforces the balanced full-preset gate unless forced", () => {
+  assert.equal(shouldReflectRun({ harness: "quick", activeMinutes: 60, agentSteps: 20 }).run, false);
+  assert.equal(shouldReflectRun({ harness: "bug", activeMinutes: 60, agentSteps: 20 }).run, false);
+  assert.equal(shouldReflectRun({ harness: "full", activeMinutes: 12, agentSteps: 5, reworkEvents: 1, diffLines: 80 }).run, false);
+  assert.equal(shouldReflectRun({ harness: "full", activeMinutes: 12, agentSteps: 5, reworkEvents: 2, diffLines: 149 }).run, false);
+  assert.equal(shouldReflectRun({ harness: "full", activeMinutes: 25, agentSteps: 3 }).run, true);
+  assert.equal(shouldReflectRun({ harness: "full", activeMinutes: 10, agentSteps: 8 }).run, true);
+  assert.equal(shouldReflectRun({ harness: "full", activeMinutes: 10, agentSteps: 5, reworkEvents: 2, diffLines: 150 }).run, true);
+  assert.equal(shouldReflectRun({ harness: "quick", activeMinutes: 2, agentSteps: 1, force: true }).run, true);
 });

@@ -1,7 +1,7 @@
 // node --test workflow/lib/run-report.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { runReport } from "./run-report.mjs";
+import { runReport, redactSecrets, buildReflectDigest } from "./run-report.mjs";
 
 const at = (m) => new Date(Date.parse("2026-12-23T10:00:00Z") + m * 60_000).toISOString();
 const turn = (m, input, output, usageStatus = "complete") => ({ startedAt: at(m), model: "opus", turnTokenUsage: { usageStatus, models: ["opus"], inputTokens: input, cachedInputTokens: 0, outputTokens: output } });
@@ -15,9 +15,38 @@ test("time and tokens per step, with turns of a shared thread matched by time", 
     { name: "test", kind: "agent", threadId: "u", startedAt: at(85), endedAt: at(90) },
   ];
   const turnsOf = (id) => (id === "t" ? [turn(1, 1_500_000, 2000), turn(81, 5000, 10)] : [turn(86, 0, 0, "unavailable")]);
-  const { line, table } = runReport({ run: { startedAt: at(0) }, steps, turnsOf, now: at(90) });
+  const { line, table, activeMinutes, agentSteps } = runReport({ run: { startedAt: at(0) }, steps, turnsOf, now: at(90) });
   assert.equal(line, "1h 30m in all, 20m of it waiting for the owner");
+  assert.equal(activeMinutes, 70);
+  assert.equal(agentSteps, 3);
   assert.match(table, /\| build \| opus \| 1h 0m \| 1\.5M \(0\) \| 2k \|/);
   assert.match(table, /\| fix \| opus \| 5m \| 5k \(0\) \| 10 \|/);
   assert.match(table, /\| test \| opus \| 5m \| not reported \| not reported \|/);
+});
+
+test("redactSecrets and buildReflectDigest redact keys, deduplicate failures, and stay bounded", () => {
+  const key = "sk-proj-" + "Ab3".repeat(15);
+  assert.equal(redactSecrets(`token ${key}`).includes("Ab3"), false);
+  const steps = [
+    { name: "build", kind: "agent", status: "done", threadId: "t1", startedAt: at(0), endedAt: at(30) },
+    { name: "review-1~2", kind: "agent", status: "done", threadId: "t2", startedAt: at(30), endedAt: at(40) },
+  ];
+  const digest = buildReflectDigest({
+    run: { runId: "r1", startedAt: at(0) },
+    steps,
+    turnsOf: () => [],
+    failedItemsOf: (id) => (id === "t1" ? [{ tool: "bash", output: `Error at /tmp/a/123 using ${key}` }, { tool: "bash", output: "Error at /tmp/b/456 using other" }] : []),
+    harness: "full",
+    projectName: "demo",
+    results: `Key was ${key} ${"x".repeat(10000)}`,
+    dismissedText: "- old declined idea",
+    prUrl: "https://github.com/o/r/pull/1",
+    merged: true,
+    now: at(40),
+  });
+  assert.equal(digest.includes("Ab3"), false);
+  assert.match(digest, /\[redacted key\]/);
+  assert.match(digest, /review-1~2/);
+  assert.match(digest, /old declined idea/);
+  assert.ok(digest.length <= 24000);
 });

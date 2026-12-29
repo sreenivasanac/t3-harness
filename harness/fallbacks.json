@@ -7,6 +7,10 @@
         "model": "claude-fable-5-2"
       },
       {
+        "instanceId": "cursor",
+        "model": "gpt-6.3-astra"
+      },
+      {
         "instanceId": "codex",
         "model": "gpt-6.3-astra"
       }
@@ -17,6 +21,10 @@
         "model": "claude-fable-5-2"
       },
       {
+        "instanceId": "cursor",
+        "model": "gpt-6.3-astra"
+      },
+      {
         "instanceId": "codex",
         "model": "gpt-6.3-astra"
       }
@@ -25,6 +33,10 @@
       {
         "instanceId": "antigravity",
         "model": "claude-opus-5-5"
+      },
+      {
+        "instanceId": "cursor",
+        "model": "gpt-6.3-astra"
       },
       {
         "instanceId": "codex",
@@ -41,6 +53,10 @@
         "model": "claude-opus-5-5"
       },
       {
+        "instanceId": "cursor",
+        "model": "gpt-6.3-astra"
+      },
+      {
         "instanceId": "codex",
         "model": "gpt-6.3-astra"
       },
@@ -55,6 +71,10 @@
         "model": "claude-opus-5-5"
       },
       {
+        "instanceId": "cursor",
+        "model": "gpt-6.3-astra"
+      },
+      {
         "instanceId": "codex",
         "model": "gpt-6.3-astra"
       },
@@ -67,6 +87,10 @@
       {
         "instanceId": "antigravity",
         "model": "claude-sonnet-5-5"
+      },
+      {
+        "instanceId": "cursor",
+        "model": "gpt-6.3-astra"
       },
       {
         "instanceId": "codex",
@@ -185,6 +209,10 @@
     {
       "instanceId": "antigravity",
       "model": "gemini-pro-orchestrator-neon"
+    },
+    {
+      "instanceId": "cursor",
+      "model": "gpt-6.3-astra"
     },
     {
       "instanceId": "codex",

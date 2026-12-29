@@ -1,4 +1,4 @@
-# t3-harness architecture and stage reference (v17)
+# t3-harness architecture and stage reference (v19)
 
 This document holds the detailed workflow stages, guards, config schemas, and file layout moved out of `README.md`.
 
@@ -7,15 +7,15 @@ This document holds the detailed workflow stages, guards, config schemas, and fi
 ```mermaid
 flowchart TD
   subgraph P1["1. Intake and setup"]
-    setup["setup (config, baseRef checks, memory)"] --> triage["triage (Haiku picks preset)"]
+    setup["setup (config, baseRef checks, memory)"] --> triage["triage (Haiku auto-proceeds when confident)"]
     triage --> preflight["preflight (git, auth, readiness)"]
   end
 
   subgraph P2["2. Explore, plan, and design"]
-    explore["explore (read-only)"] --> clarify["clarify (only what changes the plan)"]
-    clarify --> plan["plan (proofs table + accessManifest)"]
+    explore["explore (read-only)"] --> clarify["clarify (playback + visuals)"]
+    clarify --> plan["plan (8 sections + accessManifest)"]
     plan --> decideA["decisions (up to 3 rounds)"]
-    decideA --> plancheck["plancheck (blocking/major only)"]
+    decideA --> plancheck["plancheck (blocking/major + Review Focus)"]
     plancheck --> decideB["decisions (if check raised new asks)"]
     decideB --> design["design (HTML/Paper or real UI options)"]
     design --> approve["approval (Plannotator over Tailscale)"]
@@ -23,50 +23,51 @@ flowchart TD
   end
 
   subgraph P3["3. Access gate, build, harden, and verify"]
-    gate["access-gate (env, CLI auth, binaries)"] --> build["build (isolated git worktree)"]
-    build --> simplify["simplify (diffs >= 80 lines)"]
-    simplify --> checksBuild["checks-build (clean tree, fix once on fail)"]
+    gate["access-gate (env, CLI auth, binaries)"] --> build["build (worktree, Karpathy + ZERO_RUN)"]
+    build --> simplify["simplify (opt-in, >= 400 lines)"]
+    simplify --> checksBuild["checks-build (clean tree, ZERO_RUN guard)"]
     checksBuild --> review["review (max 2 rounds; fresh fixer worktree)"]
     review -->|"changed + checks + diff-growth guard"| review
     review --> scope["out-of-scope triage (max 6)"]
     scope --> cr["CodeRabbit CLI (fresh worktree, skip if clean)"]
-    cr --> polish["UI polish (1 pass, re-shoot)"]
-    polish --> test["test (visual/video/audio proof, max 2 rounds)"]
+    cr --> polish["UI polish (opt-in; folded into test)"]
+    polish --> test["test (visual grading, proof, targeted r2)"]
     test -->|"FAILED + changed"| test
-    test --> verify["CodeRabbit Verify (opt-in)"]
+    test --> verify["CodeRabbit Verify (opt-in, Carrots)"]
     verify --> checksFinal["checks-final (verifiedSha)"]
   end
 
-  subgraph P4["4. Ship and learn"]
+  subgraph P4["4. Ship, learn, and reflect"]
     risk["security + risk (PR body, OWASP 2025, cost)"]
-    learn["learn (project memory + SHA stamp)"]
     pr["PR (push + secret check)"]
     merge["CI + PR comments + exact-SHA merge"]
     deploy["deploy (web, optional)"]
+    learn["learn (post-deploy memory + SHA stamp)"]
+    reflect["reflect (gated long-run Inbox digest)"]
     finish["cleanup, time-and-tokens.md, metrics.jsonl"]
     risk --> pr
-    learn --> pr
     pr --> merge
     merge --> deploy
-    deploy --> finish
+    deploy --> learn
+    learn --> reflect
+    reflect --> finish
   end
 
   preflight --> explore
   approve -->|"Approve"| gate
   checksFinal --> risk
-  checksFinal --> learn
 ```
 
 ## Stage reference
 
-All orchestration lives in `workflow/harness.ts` (`version: 17`). Steps exchange typed `Schema.Struct` outputs, and owner questions pause cleanly through T3 Code's `ask` primitive so runs survive restarts.
+All orchestration lives in `workflow/harness.ts` (`version: 19`). Steps exchange typed `Schema.Struct` outputs, and owner questions pause cleanly through T3 Code's `ask` primitive so runs survive restarts.
 
 ### 1. Intake and setup
 
 | Step | Who runs it | Behavior |
 |---|---|---|
 | `setup` | Code step | Loads preset, model profile, prompts, and project memory from `~/.agents/projects/<name>/`. Reads `checks` and `.t3/services.yaml` from `baseRef` when it resolves locally (else working copy). Writes `config.json` in the run folder and adds run/follow-up paths to `.git/info/exclude`. |
-| `triage` | `triage` (Haiku) | Classifies task type, picks a preset, and suggests optional stage skips (never `coderabbit`, `pr`, or `merge`). Shows one confirmation card. Skipped when the run or `.t3/harness.json` already names a preset. |
+| `triage` | `triage` (Haiku) | Classifies task type, picks a preset, and suggests optional stage skips (never `coderabbit`, `pr`, or `merge`). Auto-proceeds when `confident !== false`; shows `triage-pick` only when `confident === false`. Skipped when the run or `.t3/harness.json` already names a preset. |
 | `preflight` | Code step | Stops if the repo has no commit, sits on a detached HEAD without `baseRef`, or fails `t3 project add`. Offers to disable affected stages when `coderabbit`, `gh`, or a git remote is missing. Emits non-blocking readiness warnings for missing `testing.md`, checks, or Playwright Chromium. |
 
 ### 2. Explore, plan, and design
@@ -74,11 +75,11 @@ All orchestration lives in `workflow/harness.ts` (`version: 17`). Steps exchange
 | Step | Who runs it | Behavior |
 |---|---|---|
 | `explore` | `explore` (read-only) | Maps the repository and project memory. Reuses an existing T3 thread when `thread` is passed. |
-| `clarify` | `explore` thread | Asks only questions whose answers change the plan (no fixed 8-question cap; 0 is valid when clear), including API keys, hosting/IP constraints, and password rules. |
-| `plan` | `plan` | Writes `plan-v<N>.md` with R-numbered requirements, a Functional Verification Plan table, `accessManifest`, platform, `uiExists`, and self-rated risk (`low`, `medium`, `high`). |
+| `clarify` | `explore` thread | Returns a short `understanding` playback and asks only questions whose answers change the plan (no fixed cap; 0 is valid when clear), including API keys, hosting/IP constraints, password rules, and HTML/SVG/PNG visual options when helpful. |
+| `plan` | `plan` | Writes a streamlined 8-section `plan-v<N>.md` with R-numbered requirements, a Functional Verification Plan table, `accessManifest`, `Review Focus`, platform, `uiExists`, and self-rated risk (`low`, `medium`, `high`). |
 | `decisions` | Owner + `plan` | Opens one decision card per owner choice, then folds answers back into the plan (up to 3 rounds before and after `plancheck`). |
-| `plancheck` | `planReview` (+ `planReview2`) | Skipped on `low` risk. Reports only `blocking` and `major` architectural, API, platform, proof, access, or runaway-cost flaws (drops `minor` nits). Uses 2 parallel checkers when `limits.planCheckers >= 2` (for example `design-doc`). |
-| `design` | `design` | Runs when `hasUi` is true. New UI uses static HTML or Paper at 1440 px and 390 px; existing UI builds real-component options on a throwaway worktree. |
+| `plancheck` | `planReview` (+ `planReview2`) | Skipped on `low` risk. Reports only `blocking` and `major` architectural, API, platform, proof, access, owner-decision-coverage, `Review Focus`, or runaway-cost flaws (drops `minor` nits). Uses 2 parallel checkers when `limits.planCheckers >= 2` (for example `design-doc`). |
+| `design` | `design` | Runs when `hasUi` is true. New UI uses static HTML (or Paper when `designIn === "paper"` / `paperFileId` is set, loading `paper-design.md` conditionally) at 1440 px and 390 px; existing UI builds real-component options on a throwaway worktree. |
 | `approval` | Owner (Plannotator) | Opens Plannotator over Tailscale HTTPS (`--tailscale --result-file`, loopback fallback) when mockups exist or `build` is off, attaching the `https://...ts.net` URL directly on the approval card. `design-doc` runs finish here. |
 
 ### 3. Access gate, build, harden, and verify
@@ -86,25 +87,27 @@ All orchestration lives in `workflow/harness.ts` (`version: 17`). Steps exchange
 | Step | Who runs it | Behavior |
 |---|---|---|
 | `access-gate` | Code step (+ owner) | Runs right after approval and before `build` (never auto-skipped at night). Checks `accessManifest` keys (`<project>/.env`, process env, `~/.agents/secrets.env`, never printing values), allowlisted CLI auth (`gh`, `coderabbit`, `gcloud`, `modal`, `wrangler`, `cf`), and binaries. Missing required items pause once with a batch list pointing to `~/.locker/keys.txt` or the Tailscale locker webhook (`:4319/deposit`). |
-| `build` | `build` (worktree) | Builds in a fresh git worktree from `baseRef`, runs the plan's Functional Verification Plan, bans silent fake fallbacks, and confirms the returned branch has commits ahead of `baseRef`. |
-| `simplify` | `build` thread | One cleanup pass on diffs of 80 or more changed lines before review. |
-| `checks-build` | Code step | Runs configured or auto-detected checks in the clean build worktree (HEAD unchanged). One fix turn on failure. |
-| `review` + `fix` | `review` (+ `review2`) + fresh `build` | Up to `reviewRounds` (default 2; 1 on `low` risk; 2 vendors when `risk` is `high` and providers differ). Every fix turn runs in a fresh worktree and fast-forwards `branch` via `merge --ff-only`. Stops early if the fixer makes zero commits (no-edit rework guard) or if fixes trigger the diff-growth guard (`>= 200` lines and `> 1.5x` initial diff). |
+| `build` | `build` (worktree) | Builds in a fresh git worktree from `baseRef` using inline Karpathy rules (surgical changes, no speculative bloat, 3-failed-fixes rethink rule) and conditional `paper-build.md` when Paper is used. Runs the Functional Verification Plan, bans silent fake fallbacks, enforces `ZERO_RUN`, and confirms commits ahead of `baseRef`. |
+| `simplify` | `build` thread | Opt-in (`false` in `full.json`). When enabled, runs one cleanup pass before review on diffs of 400 or more changed lines (`SIMPLIFY_MIN_LINES = 400`). |
+| `checks-build` | Code step | Runs configured or auto-detected checks in the clean build worktree (HEAD unchanged), failing runs that exit 0 with zero executed tests (`ZERO_RUN`). One fix turn on failure. |
+| `review` + `fix` | `review` (+ `review2`) + fresh `build` | Up to `reviewRounds` (default 2; 1 on `low` risk; 2 vendors when `risk` is `high` and providers differ). Flags speculative over-abstraction and `ZERO_RUN` tests. Every fix turn runs in a fresh worktree, adds a regression test when applicable, follows the 3-failed-fixes rethink rule, and fast-forwards `branch` via `merge --ff-only`. Stops early if the fixer makes zero commits (no-edit rework guard) or if fixes trigger the diff-growth guard (`>= 200` lines and `> 1.5x` initial diff). |
 | `out-of-scope` | Code step + owner | Deduplicates side findings across rounds (max 6 per run; overflow goes to `follow-ups.json`). Clear fixes run without asking; trade-offs ask fix/save/ignore. |
 | `coderabbit` | Code step + fresh `build` | Runs `cr-review --deep --agent --committed` once against merge base. Skips the agent when 0 findings. Fixes follow impact x probability (skipping `Minor` nits on indie apps unless `<5`-line obvious bugs). |
-| `polish` | `polish` (UI only) | Single visual grading pass on desktop and phone screenshots, one fix pass for clear items, one re-shoot. |
-| `test` + `fix` | `test` (read-only) + fresh `build` | Fresh worktree (up to 2 rounds). Enforces the Real Capability & Anti-Greenwash Gate (audio `readyState >= 2`, `duration > 0`, advancing `currentTime`, `ffprobe`, `volumedetect` mean volume > `-45 dB`, HTTP `206`; live API `<$0.05` smoke call; `device_open` for iOS/Android). Captures PNGs or H.264 MP4 (`<=20s`) + `2x3` contact sheet PNG in `test-<N>/`. Stops early if a fixer makes zero commits. |
-| `verify` | `test` role (web UI) | Opt-in CodeRabbit Verify check. Confirms billing on `coderabbit usage` first; supports CLI onboarding (`coderabbit verify setup start/configure/publish`) when approved. |
+| `polish` | `polish` (UI only) | Opt-in (`false` in `full.json`); UI visual grading now runs inside `test` by default. When enabled, runs a single visual grading pass, one fix pass, and one re-shoot. |
+| `test` + `fix` | `test` (read-only) + fresh `build` | Fresh worktree (up to 2 rounds; round 2 is targeted to fixed failures and regressions). Enforces cold-start smoke test, UI visual grading, `ZERO_RUN`, and the Real Capability & Anti-Greenwash Gate (audio `readyState >= 2`, `duration > 0`, advancing `currentTime`, `ffprobe`, `volumedetect` mean volume > `-45 dB`, HTTP `206`; live API `<$0.05` smoke call; `device_open` for iOS/Android). Captures PNGs or H.264 MP4 (`<=20s`) + `2x3` contact sheet PNG in `test-<N>/`. Stops early if a fixer makes zero commits. |
+| `verify` | `test` role (web UI) | Opt-in (`false` in `full.json`, default recommendation `"Not for this project"`). Verify runs consume paid Carrots under **Billing -> Plans & products -> CodeRabbit Agent** (separate from `coderabbit usage`'s review overage meter, and must be admin-enabled first). Uses OAuth CLI login for `coderabbit verify setup start/configure/publish/status`. |
 | `checks-final` | Code step | Re-runs checks if branch moved; binds `verifiedSha`. |
 
-### 4. Ship and learn
+### 4. Ship, learn, and reflect
 
 | Step | Who runs it | Behavior |
 |---|---|---|
-| `risk` + `learn` | Parallel (`risk` + `memory`) | `risk` runs a focused Security & Risk review (non-runtime short-circuit, OWASP 2025 centralized-auth and fail-closed checks, removed-control check, public-repo/Hetzner `127.0.0.1`/Actions/cost checks, hard exclusions for noise) and writes `pr-description.md`. `learn` updates `~/.agents/projects/<name>/` with `Last verified: <date> (<SHA>)` stamps. |
+| `risk` | `risk` | Focused Security & Risk review (non-runtime short-circuit, OWASP 2025 centralized-auth and fail-closed checks, removed-control check, public-repo/Hetzner `127.0.0.1`/Actions/cost checks, hard exclusions for noise). Writes `pr-description.md`. |
 | `pr` | `build` thread | Pushes branch, opens PR using `pr-description.md`, links the run via `subject()`, and reports tracked secret files. |
 | `merge` | Code step (+ fresh `build`) | Waits up to 1 hour for GitHub checks, fixes serious PR CodeRabbit comments once in a fresh worktree (re-checks + updates SHA), verifies live PR head SHA equals `expectedSha`, and merges atomically via GitHub REST API with `sha`. Doubts ask the owner (or run independent `mergecheck` at night). Tracked secrets wait for the owner. |
 | `deploy` | New `build` thread | Web projects only unless `deploy: false`. Asks subdomain and public/login once per project under `pragnyalabs.com` and saves in `settings.json`. |
+| `learn` | `memory` | Runs after `pr`, `merge`, and `deploy`. Updates `~/.agents/projects/<name>/` with `Last verified: <date> (<SHA>)` stamps. (`quick.json` runs `memory` on Gemini 4 Neon.) |
+| `reflect` | Code gate + `reflect` | Balanced gate (`shouldReflectRun`): runs on `full` when `activeMinutes >= 25`, `agentSteps >= 8`, or `reworkEvents >= 2 && diffLines >= 150` (or forced via payload `"reflect": true`). `buildReflectDigest()` writes a redacted, capped (24k char) dossier deduped against `~/.agents/retro/dismissed.md`. The read-only agent writes `reflect-report.md` and sends 0 to 5 concrete proposals as a `:::question-multi` block to Plannotator Inbox over Tailscale HTTPS (no self-mutation). |
 | `cleanup`, `usage`, `metrics` | Code step | Removes read-only and fixer worktrees (plus build worktree when merged), writes `time-and-tokens.md`, appends `metrics.jsonl`, and writes `decided-for-you.md` outcome header. |
 
 ## Project configuration
@@ -144,11 +147,13 @@ services:
 
 - Base-branch trust boundary (`readFromBase` / `hasInBase`) for `checks` and `services.yaml`.
 - Deterministic check auto-detection across root `package.json` (`typecheck`, `lint`, `test`, or non-watch/non-E2E `test:*`) and root/`backend/` Python `pyproject.toml` (`ruff` and non-duplicate `pytest`), with clean-tree and unchanged-`HEAD` verification.
+- Zero-test guard (`detectZeroTestsRun` / `ZERO_RUN`): flags pytest, vitest, jest, mocha, playwright, bun, cargo, go, and `node --test` commands that exit 0 after executing zero tests.
 - Diff-growth circuit breaker (`>= 200` lines and `> 1.5x` initial build diff).
 - Read-only worktree guard (stashes edits as `harness/readonly-edit-<step>` and reports `HEAD` drift).
 - No-edit rework guard (breaks out of review/test loops if a fresh fixer commits nothing).
 - Exact-SHA atomic merge via GitHub REST API `sha` parameter.
-- Usage-limit routing across `fallbacks.json`, T3 usage caches, and shared `limits/` store marks, plus `limit-watchdog.ts` every 5 minutes.
+- Usage-limit routing across `fallbacks.json` (preferring `cursor`/`gpt-6.3-astra` before `codex`/`gpt-6.3-astra`), T3 usage caches, and shared `limits/` store marks, plus `limit-watchdog.ts` every 5 minutes.
+- Reflection gate and secret redaction (`shouldReflectRun`, `buildReflectDigest`, `redactSecrets`): caps dossiers at 24k chars, redacts credentials, and deduplicates against `~/.agents/retro/dismissed.md`.
 - Provider concurrency pools (`DEFAULT_POOLS`: `claudeAgent: 4`, `codex: 3`, `antigravity: 3`, `cursor: 2`, others `3`) and optional repo/named build-to-merge locks.
 
 ## Unattended behavior
@@ -165,18 +170,18 @@ services:
 ## Repository layout and installed paths
 
 ```text
-workflow/harness.ts             main T3 Code workflow (v17)
+workflow/harness.ts             main T3 Code workflow (v19)
 workflow/limit-watchdog.ts      5-minute quota watchdog and outbox delivery
-workflow/lib/guards.mjs         accessManifest, diff-growth, services.yaml, check detection, CodeRabbit parser (+ tests)
+workflow/lib/guards.mjs         accessManifest, ZERO_RUN, shouldReflectRun, diff-growth, services.yaml, check detection, CodeRabbit parser (+ tests)
 workflow/lib/owner-away.mjs     quiet hours, risk-ranked decided-for-you list (+ tests)
 workflow/lib/model-limits.mjs   usage readings and stand-in picker (+ tests)
 workflow/lib/findings.mjs       finding deduplication and PR comment severity parser (+ tests)
-workflow/lib/run-report.mjs     time and tokens per step (+ tests)
+workflow/lib/run-report.mjs     time/tokens per step, redactSecrets, buildReflectDigest (+ tests)
 workflow/lib/t3-cli.mjs         async t3 CLI wrappers
 harness/harnesses/              full.json, quick.json, bug.json, design-doc.json, setup.json
 harness/models/                 default.json, quick.json, neon.json
-harness/prompts/                one Markdown prompt per step; common.md is prepended
-harness/fallbacks.json          stand-in models for usage limits
+harness/prompts/                one Markdown prompt per step; common.md is prepended; paper-design.md and paper-build.md load conditionally; reflect.md runs post-deploy
+harness/fallbacks.json          stand-in models for usage limits (cursor Astra before codex Astra)
 harness/worktree-setup.sh       copies ignored files and installs dependencies in new worktrees
 console/server.mjs              zero-dependency Node server (Tailscale Host/Origin + media playback)
 console/public/                 index.html, app.css, app.js, shared.mjs

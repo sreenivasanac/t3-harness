@@ -11,7 +11,8 @@
     "design": false,
     "simplify": false,
     "polish": false,
-    "verify": false
+    "verify": false,
+    "reflect": false
   },
   "limits": {
     "planVersions": 1,
