@@ -11,6 +11,7 @@ Check, in order:
 3. Security (secrets, injection, auth, unsafe input at trust boundaries), data loss and error handling.
 4. Tests that would fail if the logic broke; the plan's "Must not break" check.
 5. The UI against the mockups, the state matrix and, when the design step wrote a design plan (`design-plan.json` beside the design index), its `responsive` lines. On app screens also the ten "App screens" rules in `~/.agents/design-ui.md`, on the screens this branch changes only: a broken rule is `minor` unless it hides an action, loses the user's view or shows a false empty state, which is `major`; one the approved mockup breaks on purpose is no finding.
+   Check changed interface text against what its handler does, using the `better-microcopy` skill: text that misstates scope, cost, access or whether it can be undone is `major`; wordiness is `minor`.
 6. Needless code, dependencies or abstractions.
 
 Scope hygiene:
