@@ -1167,11 +1167,11 @@ workflow(
     const tellAsk = (name, text) => tell(`ask-${name}`, `Harness run ${run.id} is waiting for the owner: ${text}\nIt is the owner's to answer (T3 Needs you, or the Harness Console); don't answer it yourself unless the owner told you to.`);
     // The questions of one round in a single message, with their options, so the owner can be asked all at once.
     // Returns true when it was sent; the cards then open one after another without a message each.
-    const tellRound = (name, questions) =>
+    const tellRound = (name, questions, header = "") =>
       Effect.gen(function* () {
         if (questions.length < 2 || (yield* ownerMode(`round-${name}`)).by) return false;
         const listed = questions.map((q, i) => `${i + 1}. ${q.question}\n${q.options.map((o) => `   - ${o.label}${o.recommended ? " (recommended)" : ""}: ${String(o.description).slice(0, 200)}`).join("\n")}`);
-        yield* tellAsk(name, `${questions.length} questions, listed here once. Their cards open one after another, in this order.\n${listed.join("\n")}`);
+        yield* tellAsk(name, `${header ? `${header}\n\n` : ""}${questions.length} questions, listed here once. Their cards open one after another, in this order.\n${listed.join("\n")}`);
         return true;
       });
     // Every question goes through here. Returns { by, time } when the harness must answer it, or { answer }, an Option
@@ -1324,11 +1324,15 @@ workflow(
       const clarify = yield* must("clarify", { thread: explore.thread, brief: brief("clarify"), returns: ClarifyOut, timeout: "1 hour" });
       const answers = [];
       const questions = clarify.value.questions;
-      const told = yield* tellRound("clarify", questions);
-      for (const [i, q] of questions.entries()) answers.push(yield* askOne(`clarify-${i + 1}`, "clarify", q, told));
+      const understanding = clarify.value.understanding?.trim() ?? "";
+      const told = yield* tellRound("clarify", questions, understanding ? `Understanding: ${understanding}` : "");
+      for (const [i, q] of questions.entries()) {
+        const cardQ = i === 0 && understanding ? { ...q, why: `Understanding: ${understanding}\n\n${q.why}` } : q;
+        answers.push(yield* askOne(`clarify-${i + 1}`, "clarify", cardQ, told));
+      }
       const assumed = clarify.value.assumptions.map((a) => `- ${a}`).join("\n");
       clarifications =
-        (clarify.value.understanding ? `Understanding playback:\n${clarify.value.understanding}\n\n` : "") +
+        (understanding ? `Understanding playback:\n${understanding}\n\n` : "") +
         (answers.length ? `The owner answered these clarifying questions; follow the answers:\n${answers.join("\n")}\n` : "") +
         (assumed ? `\nAssumptions taken without asking (the owner may override them at approval):\n${assumed}\n` : "");
     }
@@ -2202,7 +2206,8 @@ workflow(
     }));
 
     let reflection = null;
-    if (stages.reflect !== false) {
+    let reflectAttempted = false;
+    if (payload.reflect === true || stages.reflect !== false) {
       const gate = yield* step("reflect-gate", { returns: ReflectGateOut }, Effect.sync(() => shouldReflectRun({
         harness: setup.harness, activeMinutes, agentSteps, reworkEvents: totalRework, diffLines: buildDiffLines, force: payload.reflect === true,
       })));
@@ -2212,6 +2217,7 @@ workflow(
           results: finalResults, prUrl, merged, deployedUrl: deployed?.url ?? null,
         })));
         if (digestStep.outcome === "done") {
+          reflectAttempted = true;
           const ref = yield* maybe("reflect", {
             ...newThread("reflect"),
             brief: brief("reflect", { digest_path: digestStep.value, pr: prUrl ?? "none", merged: String(merged), deployed_url: deployed?.url ?? "none" }),
@@ -2229,7 +2235,7 @@ workflow(
     }
 
     let finalUsage = usage;
-    if (reflection) {
+    if (reflectAttempted) {
       finalUsage = yield* step.try("usage-final", { returns: UsageOut }, Effect.promise(() => usageReport(run.id, setup.artifacts)));
     }
 
