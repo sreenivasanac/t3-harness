@@ -1,5 +1,5 @@
 {
-  "description": "Cross-vendor default (v19): Haiku 5.5 triages, Gemini Neon plans/explores/tests/security-checks/reflects/writes memory and is Review2, Claude Opus 5.6 designs, builds and checks plans, GPT-6.3 Astra (Grok Build) is Review1 and PlanReview2.",
+  "description": "Cross-vendor default (v20): Haiku 5.5 triages, Gemini Neon plans/explores/tests/security-checks/reflects/writes memory and is Review2, Claude Opus 5.6 designs, builds and checks plans, GPT-6.3 Astra (Grok Build) is Review1 and PlanReview2.",
   "roles": {
     "triage": { "instanceId": "claudeAgent", "model": "claude-haiku-5-5", "options": [{ "id": "effort", "value": "low" }] },
     "explore": { "instanceId": "antigravity", "model": "gemini-4-neon", "options": [{ "id": "thought_level", "value": "medium" }] },

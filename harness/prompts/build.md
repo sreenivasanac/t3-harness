@@ -6,6 +6,8 @@ Implement the approved plan `{{plan_path}}`{{design_line}}. You are in your own 
 
 {{services_note}}
 
+{{checks}}
+
 - First copy the untracked local config the app needs (`.env*` and similar files git ignores) from the main checkout `{{project}}` into this worktree.
 - Build in the plan's order, riskiest unknown first. Copy tokens and structure from the approved mockups or options; the design is decided.
 - **Simplicity First & Surgical Changes**: write the minimum code that solves the problem (no speculative abstractions, single-use wrappers, or unrelated edits). Clean up imports, variables, or helpers your own edits made unused.

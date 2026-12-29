@@ -479,6 +479,8 @@ const routes = {
     if (b.thread) { need(/^[\w:%.-]{1,300}$/.test(b.thread), "bad thread id"); input.thread = b.thread; }
     // Sent as true or false, so an unticked box turns off a harness's own autopilot setting too.
     if (typeof b.autopilot === "boolean") input.autopilot = b.autopilot;
+    if (typeof b.merge === "boolean") input.merge = b.merge;
+    if (Array.isArray(b.checks) && b.checks.every((x) => typeof x === "string")) input.checks = b.checks;
     const started = await t3json(["workflow", "start", WORKFLOW, "--input", JSON.stringify(input), "--key", `console-${Date.now()}`]);
     return { run: started.run };
   },
@@ -551,7 +553,10 @@ const routes = {
       steps: WORKFLOW_STEPS.map(({ match: _m, ...s }, i) => {
         // With build off (design-doc) the run ends after approval, so every later step is off too.
         const afterBuild = cfg.stages?.build === false && i > WORKFLOW_STEPS.findIndex((x) => x.id === "build");
-        const on = !afterBuild && (!s.stage || ((cfg.stages?.[s.stage] ?? NEW_STAGES.includes(s.stage)) && !(s.id === "deploy" && cfg.deploy === false)));
+        const offByDeps = (s.id === "deploy" && (cfg.deploy === false || cfg.merge === false))
+          || (s.stage === "merge" && cfg.merge === false)
+          || (s.id === "verify" && cfg.stages?.pr === false);
+        const on = !afterBuild && (!s.stage || ((cfg.stages?.[s.stage] ?? NEW_STAGES.includes(s.stage)) && !offByDeps));
         const r = s.role ? roleIn(effective, s.role) : null;
         const p = s.prompt ? prompts.get(s.prompt) : null;
         return {

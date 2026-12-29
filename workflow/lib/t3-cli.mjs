@@ -47,6 +47,11 @@ export async function workflowShow(runId) {
   return JSON.parse(await t3(["workflow", "show", runId, "--json"]));
 }
 
+// Open questions across workflow runs (`t3 workflow questions --json`). Throws on CLI error so callers can fail safe.
+export async function workflowQuestions() {
+  return JSON.parse(await t3(["workflow", "questions", "--json"]));
+}
+
 // Resume a paused run: its failed step runs again (an agent step continues in the same thread).
 export async function resumeRun(runId) {
   await t3(["workflow", "resume", runId]);

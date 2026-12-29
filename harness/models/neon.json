@@ -1,5 +1,5 @@
 {
-  "description": "Gemini Neon only (v19): every role runs on gemini-4-neon (medium/high, no Opus 5.6 or Astra). Checkers run in fresh read-only threads and worktrees on gemini-4-neon.",
+  "description": "Gemini Neon only (v20): every role runs on gemini-4-neon (medium/high, no Opus 5.6 or Astra). Checkers run in fresh read-only threads and worktrees on gemini-4-neon.",
   "allowSameModelCheck": true,
   "roles": {
     "triage": { "instanceId": "antigravity", "model": "gemini-4-neon", "options": [{ "id": "thought_level", "value": "low" }] },

@@ -73,6 +73,7 @@ export function validateConfig(cfg) {
   if (cfg.autopilot !== undefined && typeof cfg.autopilot !== "boolean") return "autopilot must be on or off";
   if (cfg.allowSameModelCheck !== undefined && typeof cfg.allowSameModelCheck !== "boolean") return "allowSameModelCheck must be on or off";
   if (cfg.deploy !== undefined && typeof cfg.deploy !== "boolean") return "deploy must be on or off";
+  if (cfg.merge !== undefined && typeof cfg.merge !== "boolean") return "merge must be on or off";
   if (cfg.checks !== undefined && (!Array.isArray(cfg.checks) || cfg.checks.some((x) => typeof x !== "string"))) return "checks must be a list of commands";
   for (const l of LIMITS) {
     const n = cfg.limits?.[l];
@@ -231,9 +232,9 @@ export const WORKFLOW_STEPS = [
   { id: "coderabbit", label: "CodeRabbit", kind: "agent", stage: "coderabbit", role: "build", prompt: "coderabbit", match: 'maybe("coderabbit"' },
   { id: "polish", label: "UI polish (UI tasks)", kind: "agent", stage: "polish", role: "polish", prompt: "polish", match: 'maybe("polish-1"' },
   { id: "test", label: "Test, fixed by the builder", kind: "agent", stage: null, role: "test", prompt: "test", match: "must(`test-" },
-  { id: "verify", label: "CodeRabbit Verify (web)", kind: "agent", stage: "verify", role: "test", prompt: "verify", match: 'maybe("verify"' },
   { id: "risk", label: "Security & risk review", kind: "agent", stage: "pr", role: "risk", prompt: "risk", match: 'maybe("risk"' },
   { id: "pr", label: "Pull request", kind: "agent", stage: "pr", role: "build", prompt: "pr", match: 'must("pr"' },
+  { id: "verify", label: "CodeRabbit Verify (PR, web)", kind: "agent", stage: "verify", role: "test", prompt: "verify", match: 'maybe("verify"' },
   { id: "mergecheck", label: "Second opinion on a doubtful merge (at night)", kind: "agent", stage: "merge", role: "review", prompt: "mergecheck", match: 'brief("mergecheck"' },
   { id: "merge", label: "Merge", kind: "code", stage: "merge", role: null, prompt: null, match: 'step("merge"' },
   { id: "deploy", label: "Deploy (web)", kind: "agent", stage: "deploy", role: "build", prompt: "deploy", match: 'maybe("deploy"' },

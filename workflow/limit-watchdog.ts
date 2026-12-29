@@ -19,7 +19,8 @@ import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { pickModel, readFallbacks, threadModel, hitDetails, outUntil, knownOut, label } from "./lib/model-limits.mjs";
-import { threadLimit, configureThread, sendToThread, notifyThread, workflowShow, resumeRun } from "./lib/t3-cli.mjs";
+import { threadLimit, configureThread, sendToThread, notifyThread, workflowShow, workflowQuestions, resumeRun } from "./lib/t3-cli.mjs";
+import { reconcileRunCaffeinate, shouldDropOutboxEntry } from "./lib/guards.mjs";
 
 const { workflow, step, skip, stop, store, runs, every, Tick } = T3;
 
@@ -52,7 +53,15 @@ const ModelSpec = Schema.Struct({
   options: Schema.optional(Schema.Array(Schema.Struct({ id: Schema.String, value: Schema.Union([Schema.String, Schema.Number, Schema.Boolean]) }))),
 });
 const LimitMark = Schema.Struct({ resetAt: Schema.String, seenAt: Schema.String });
-const Outbox = Schema.Struct({ thread: Schema.String, text: Schema.String });
+const Outbox = Schema.Struct({
+  thread: Schema.String,
+  text: Schema.String,
+  runId: Schema.optional(Schema.String),
+  wait: Schema.optional(Schema.String),
+  waitPrefix: Schema.optional(Schema.String),
+  kind: Schema.optional(Schema.Literals(["ask", "pause", "resume", "ended"])),
+  queuedAt: Schema.optional(Schema.String),
+});
 const Swap = Schema.Struct({ original: ModelSpec, standIn: ModelSpec, resetAt: Schema.String, at: Schema.String });
 
 // Threads with a usage-limit error in the last LOOK_BACK_HOURS, newest first: [{ id, at }] with the latest error's time.
@@ -69,7 +78,7 @@ const sameSpec = (a, b) => a.instanceId === b.instanceId && a.model === b.model;
 
 workflow(
   "limit-watchdog",
-  { version: 2, payload: Tick, triggers: [every("5 minutes")] },
+  { version: 3, payload: Tick, triggers: [every("5 minutes")] },
   Effect.fn(function* () {
     // step.try: a scan that fails ends this tick (stopped, with the reason) instead of pausing it to be replayed later.
     const scan = yield* step.try(
@@ -142,11 +151,15 @@ workflow(
         }
 
         // 3. Harness runs paused while an orchestrator follows them.
+        const openQuestions = yield* Effect.promise(() => workflowQuestions().catch(() => null));
+        const runningHarness = yield* runs({ workflow: "harness", status: "running" });
+        const waitingHarness = yield* runs({ workflow: "harness", status: "waiting" });
+        const pausedHarness = yield* runs({ workflow: "harness", status: "paused" });
         const followed = new Map((yield* store.entries(NOTIFY_PREFIX, Schema.String)).map((r) => [r.key.slice(NOTIFY_PREFIX.length), r.value]));
         if (followed.size > 0) {
           const reported = new Map((yield* store.entries(PAUSE_PREFIX, Schema.String)).map((r) => [r.key.slice(PAUSE_PREFIX.length), r.value]));
           const resuming = new Map((yield* store.entries(RESUME_PREFIX, Schema.String)).map((r) => [r.key.slice(RESUME_PREFIX.length), r.value]));
-          for (const run of yield* runs({ workflow: "harness", status: "paused" })) {
+          for (const run of pausedHarness) {
             const notify = followed.get(run.id);
             if (!notify) continue;
             const shown = yield* Effect.promise(() => workflowShow(run.id).catch(() => null));
@@ -182,7 +195,7 @@ workflow(
                 if (resumed) {
                   yield* store.entry(`${RESUME_PREFIX}${run.id}`, Schema.String).delete;
                   yield* store.entry(`${PAUSE_PREFIX}${run.id}`, Schema.String).delete;
-                  yield* store.entry(`${OUTBOX_PREFIX}${run.id}`, Outbox).set({ thread: notify, text: `Harness run ${run.id} had paused because a model ran out of quota. The watchdog moved ${pending} and resumed the run.` });
+                  yield* store.entry(`${OUTBOX_PREFIX}${run.id}`, Outbox).set({ thread: notify, text: `Harness run ${run.id} had paused because a model ran out of quota. The watchdog moved ${pending} and resumed the run.`, runId: run.id, kind: "resume", queuedAt: new Date(now).toISOString() });
                   done.push(`harness ${run.id}: resumed after moving ${pending}`);
                 }
                 continue;
@@ -190,14 +203,30 @@ workflow(
             }
             if (reported.get(run.id) !== run.detail) {
               yield* store.entry(`${PAUSE_PREFIX}${run.id}`, Schema.String).set(run.detail ?? "");
-              yield* store.entry(`${OUTBOX_PREFIX}${run.id}`, Outbox).set({ thread: notify, text: `Harness run ${run.id} paused: ${run.detail ?? "no detail"}. If a usage limit caused it, the watchdog resumes it once a model it may use has quota; otherwise it needs a look: t3 workflow show ${run.id}, then t3 workflow resume ${run.id}.` });
+              yield* store.entry(`${OUTBOX_PREFIX}${run.id}`, Outbox).set({ thread: notify, text: `Harness run ${run.id} paused: ${run.detail ?? "no detail"}. If a usage limit caused it, the watchdog resumes it once a model it may use has quota; otherwise it needs a look: t3 workflow show ${run.id}, then t3 workflow resume ${run.id}.`, runId: run.id, kind: "pause", queuedAt: new Date(now).toISOString() });
               done.push(`harness ${run.id}: paused, telling ${notify}`);
             }
           }
         }
 
-        // 4. Deliver notices; one stays queued until its thread takes it (not while it waits on a question).
+        // 3b. Reconcile macOS sleep prevention (keep caffeinate -ims only for running/non-question waiting runs).
+        const questionRunIds = openQuestions ? new Set(openQuestions.map((q) => q.runId)) : null;
+        const awakeRunIds = new Set([
+          ...runningHarness.map((r) => r.id),
+          ...waitingHarness.filter((r) => !questionRunIds?.has(r.id)).map((r) => r.id),
+        ]);
+        reconcileRunCaffeinate(HARNESS_HOME, awakeRunIds);
+
+        // 4. Deliver notices; drop stale ask/pause alerts so orchestrators never wake on resolved prompts.
+        const pausedRunIds = new Set(pausedHarness.map((r) => r.id));
         for (const { key, value } of yield* store.entries(OUTBOX_PREFIX, Outbox)) {
+          const check = shouldDropOutboxEntry(value, { openQuestions, pausedRunIds, now });
+          if (check.drop) {
+            yield* store.entry(key, Outbox).delete;
+            done.push(`dropped stale outbox ${key}: ${check.reason}`);
+            continue;
+          }
+          if (check.defer) continue;
           const sent = yield* Effect.promise(() => notifyThread(value.thread, value.text).catch(() => "failed"));
           if (sent === "sent") yield* store.entry(key, Outbox).delete;
         }
