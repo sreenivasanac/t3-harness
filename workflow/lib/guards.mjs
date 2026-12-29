@@ -671,13 +671,21 @@ export function shouldDropOutboxEntry(entry, state = {}) {
 // ---- Stale base-branch check helpers (used only with explicit owner approval) ----
 const MISSING_SCRIPT_RE = /ERR_PNPM_NO_SCRIPT|\bMissing script:\s*"?[\w:-]+"?/i;
 const SCRIPT_CTX_RE = /\b(?:script|check|missing|package\.json|ERR_PNPM_NO_SCRIPT)\b/i;
-const NAMESPACED_PKG_CHECK_RE = /^(?:pnpm|npm)\s+(?:run\s+)?([A-Za-z0-9_-]+:[A-Za-z0-9_:-]+)$/i;
+const SINGLE_PKG_SCRIPT_RE = /^(?:pnpm|npm)\s+(?:run\s+)?([A-Za-z0-9_:-]+)$/;
+const NAMESPACED_PKG_CHECK_RE = /^(?:pnpm|npm)\s+(?:run\s+)?([A-Za-z0-9_-]+:[A-Za-z0-9_:-]+)$/;
+const DIR_SCOPED_CMD_RE = /\bcd\s|(?:^|\s)(?:--dir|--directory|-C)(?:=|\s)/;
+const UNMATCHED_DIR_CMD_RE = /\bcd\s+[^;&|\n`"'()]+(?:&&|;)[^;&|\n`"'()]*/g;
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const checkTokenRe = (token, flags = "i") =>
+const checkTokenRe = (token, flags = "") =>
   new RegExp(`(?<![A-Za-z0-9_:-])${escapeRe(token)}(?![A-Za-z0-9_:-])`, flags);
 
 export function isMissingScriptFailure(result) {
-  return Boolean(result && result.exitCode !== 0 && MISSING_SCRIPT_RE.test(String(result.output ?? "")));
+  if (!result || result.exitCode === 0) return false;
+  const cmd = String(result.command ?? "").trim();
+  const m = SINGLE_PKG_SCRIPT_RE.exec(cmd);
+  if (!m) return false;
+  const out = String(result.output ?? "");
+  return MISSING_SCRIPT_RE.test(out) && checkTokenRe(m[1], "").test(out);
 }
 
 export function findIgnoredCheckCommands(activeChecks = [], item = {}) {
@@ -688,23 +696,34 @@ export function findIgnoredCheckCommands(activeChecks = [], item = {}) {
     const cmd = String(raw ?? "").trim();
     if (cmd && !unique.includes(cmd)) unique.push(cmd);
   }
+  const dirScoped = unique.filter((cmd) => DIR_SCOPED_CMD_RE.test(cmd)).sort((a, b) => b.length - a.length);
+  const rootScoped = unique.filter((cmd) => !DIR_SCOPED_CMD_RE.test(cmd)).sort((a, b) => b.length - a.length);
   const matched = new Set();
-  // Match complete commands longest-first and mask matched spans so a prefixed command
-  // (e.g. `cd frontend; pnpm run test:ext`) never also matches a shorter root command.
   let remaining = haystack;
-  for (const cmd of [...unique].sort((a, b) => b.length - a.length)) {
-    const re = checkTokenRe(cmd, "gi");
+  // Pass 1: match directory-scoped active commands longest-first (case-sensitive) and mask matched spans.
+  for (const cmd of dirScoped) {
+    const re = checkTokenRe(cmd, "g");
     if (re.test(remaining)) {
       matched.add(cmd);
       remaining = remaining.replace(re, "\0");
     }
   }
-  const hasScriptCtx = SCRIPT_CTX_RE.test(haystack);
-  if (hasScriptCtx) {
-    for (const cmd of unique) {
+  // Pass 2: mask unmatched directory-prefixed commands so `cd frontend; pnpm run test:ext` never hits root.
+  remaining = remaining.replace(UNMATCHED_DIR_CMD_RE, "\0");
+  // Pass 3: match root active commands longest-first (case-sensitive) and mask matched spans.
+  for (const cmd of rootScoped) {
+    const re = checkTokenRe(cmd, "g");
+    if (re.test(remaining)) {
+      matched.add(cmd);
+      remaining = remaining.replace(re, "\0");
+    }
+  }
+  // Pass 4: match colon-namespaced script aliases case-sensitively when script context is present.
+  if (SCRIPT_CTX_RE.test(haystack)) {
+    for (const cmd of rootScoped) {
       if (matched.has(cmd)) continue;
       const ns = NAMESPACED_PKG_CHECK_RE.exec(cmd);
-      if (ns && checkTokenRe(ns[1], "i").test(remaining)) {
+      if (ns && checkTokenRe(ns[1], "").test(remaining)) {
         matched.add(cmd);
       }
     }

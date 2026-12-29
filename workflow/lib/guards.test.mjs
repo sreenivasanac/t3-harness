@@ -549,10 +549,12 @@ test("shouldDropOutboxEntry drops resolved ask/pause notices while respecting gr
 });
 
 test("isMissingScriptFailure detects missing npm/pnpm scripts only on non-zero exits", () => {
-  assert.equal(isMissingScriptFailure({ exitCode: 1, output: "ERR_PNPM_NO_SCRIPT Missing script: test:ext" }), true);
-  assert.equal(isMissingScriptFailure({ exitCode: 1, output: 'npm error Missing script: "test:unit"' }), true);
-  assert.equal(isMissingScriptFailure({ exitCode: 1, output: "AssertionError: expected 1 to equal 2" }), false);
-  assert.equal(isMissingScriptFailure({ exitCode: 0, output: "ERR_PNPM_NO_SCRIPT" }), false);
+  assert.equal(isMissingScriptFailure({ command: "pnpm run test:ext", exitCode: 1, output: "ERR_PNPM_NO_SCRIPT Missing script: test:ext" }), true);
+  assert.equal(isMissingScriptFailure({ command: "npm run test:unit", exitCode: 1, output: 'npm error Missing script: "test:unit"' }), true);
+  assert.equal(isMissingScriptFailure({ command: "pnpm run lint; pnpm run test:ext", exitCode: 1, output: "lint error\nERR_PNPM_NO_SCRIPT Missing script: test:ext" }), false);
+  assert.equal(isMissingScriptFailure({ command: "pnpm run test:web", exitCode: 1, output: "ERR_PNPM_NO_SCRIPT Missing script: test:ext" }), false);
+  assert.equal(isMissingScriptFailure({ command: "pnpm run test:ext", exitCode: 1, output: "AssertionError: expected 1 to equal 2" }), false);
+  assert.equal(isMissingScriptFailure({ command: "pnpm run test:ext", exitCode: 0, output: "ERR_PNPM_NO_SCRIPT Missing script: test:ext" }), false);
 });
 
 test("findIgnoredCheckCommands matches exact commands and namespaced scripts without false positives", () => {
@@ -580,5 +582,21 @@ test("findIgnoredCheckCommands matches exact commands and namespaced scripts wit
       { summary: "Ignore check cd frontend; pnpm run test:ext", why: "Missing script" },
     ),
     ["cd frontend; pnpm run test:ext"],
+  );
+  // Unmatched prefixed command must not drop the active root check.
+  assert.deepEqual(
+    findIgnoredCheckCommands(
+      ["pnpm run test:ext"],
+      { summary: "Missing check: cd frontend; pnpm run test:ext", why: "Not configured" },
+    ),
+    [],
+  );
+  // Case-sensitive matching keeps distinct script names separate.
+  assert.deepEqual(
+    findIgnoredCheckCommands(
+      ["pnpm run test:API", "pnpm run test:api"],
+      { summary: "Missing script test:api", why: "Ignored" },
+    ),
+    ["pnpm run test:api"],
   );
 });
