@@ -42,11 +42,11 @@ export function runReport({ run, steps, turnsOf, now = new Date().toISOString() 
 }
 
 // Same key families as ~/.agents/skills/retro/scripts/digest.py so secrets never reach reflect digests.
-const SECRET_RE = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)|sk-ant-[\w-]{20,}|\bsk-(?:proj-|svcacct-|admin-)?[\w-]{32,}|\bxai-[A-Za-z0-9]{40,}|\bgh[pousr]_[A-Za-z0-9]{36,}|github_pat_\w{50,}|\bAIza[\w-]{35}|\bAKIA[0-9A-Z]{16}|\bxox[abprs]-[\w-]{10,}|\bglpat-[\w-]{20,}|\b(?:sk|rk)_live_\w{20,}|\bops_[\w-]{40,}|(?:\b[A-Z0-9_]*(?:API_?KEY|SECRET|TOKEN|PASSWORD)[A-Z0-9_]*\s*[=:]\s*)['"]?[\w\-+/.]{16,}/gi;
+const SECRET_RE = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)|sk-ant-[\w-]{20,}|\bsk-(?:proj-|svcacct-|admin-)?[\w-]{32,}|\bxai-[A-Za-z0-9]{40,}|\bgh[pousr]_[A-Za-z0-9]{36,}|github_pat_\w{50,}|\bAIza[\w-]{35}|\bAKIA[0-9A-Z]{16}|\bxox[abprs]-[\w-]{10,}|\bglpat-[\w-]{20,}|\b(?:sk|rk)_live_\w{20,}|\bops_[\w-]{40,}|(?:['"]?\b[A-Z0-9_]*(?:API_?KEY|SECRET|TOKEN|PASSWORD)[A-Z0-9_]*['"]?\s*[=:]\s*)(?:['"](?!\[redacted|<x>\b|null\b|none\b|true\b|false\b|undefined\b)[^'"\r\n]{4,}['"]|(?!\[redacted|<x>\b|null\b|none\b|true\b|false\b|undefined\b)[^\s,'"}\]]{4,})/gi;
 export const redactSecrets = (text) => String(text ?? "").replace(SECRET_RE, "[redacted key]");
 
 const normalizeErr = (err) => {
-  const first = String(err ?? "").trim().split("\n")[0].slice(0, 200);
+  const first = redactSecrets(String(err ?? "")).trim().split("\n")[0].slice(0, 200);
   return first.replace(/\/[\w\-./~@+]+/g, "<path>").replace(/\d+/g, "N").replace(/"[^"]*"|`[^`]*`/g, "<x>").slice(0, 140);
 };
 

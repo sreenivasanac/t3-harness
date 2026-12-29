@@ -584,7 +584,9 @@ async function writeReflectDigest({ runId, artifacts, harness, projectName, resu
   const failedItemsOf = (threadId) => {
     const safe = threadId.replace(/'/g, "''");
     try {
-      const raw = execFileSync("sqlite3", ["-readonly", "-json", T3_STATE_DB, `select payload_json from orchestration_v2_projection_turn_items where thread_id = '${safe}' and status = 'failed' and type in ('command_execution','dynamic_tool','file_change','file_search')`], { encoding: "utf8", timeout: 30_000, maxBuffer: 32 * 1024 * 1024 });
+      const since = Number.isFinite(Date.parse(run.startedAt)) ? new Date(Date.parse(run.startedAt)).toISOString().replace(/'/g, "''") : "";
+      const sinceClause = since ? ` and updated_at >= '${since}'` : "";
+      const raw = execFileSync("sqlite3", ["-readonly", "-json", T3_STATE_DB, `select payload_json from orchestration_v2_projection_turn_items where thread_id = '${safe}' and status = 'failed' and type in ('command_execution','dynamic_tool','file_change','file_search')${sinceClause}`], { encoding: "utf8", timeout: 30_000, maxBuffer: 32 * 1024 * 1024 });
       return raw.trim() ? JSON.parse(raw).map((r) => {
         const p = JSON.parse(r.payload_json);
         return { tool: p.toolName || p.toolNonExecutionKind || "command", output: typeof p.output === "string" ? p.output : JSON.stringify(p.output ?? "") };
@@ -1421,7 +1423,7 @@ workflow(
           plan_path: plan.value.planPath,
           design_mode: existing ? "existing-ui" : "new-ui",
           design_in: cfg.designIn === "paper" ? "paper" : "html",
-          paper_notes: cfg.designIn === "paper" ? setup.paperDesign : "",
+          paper_notes: cfg.designIn === "paper" ? render(setup.paperDesign, { artifacts: setup.artifacts }) : "",
           notes: notes ? `Owner notes on the previous version, apply them:\n${notes}` : "",
         });
         design = designThread
@@ -2226,6 +2228,11 @@ workflow(
       }
     }
 
+    let finalUsage = usage;
+    if (reflection) {
+      finalUsage = yield* step.try("usage-final", { returns: UsageOut }, Effect.promise(() => usageReport(run.id, setup.artifacts)));
+    }
+
     // The list opens with how the run came out: a merge decided at night can still stop on a failed check.
     if (decidedForYou.length) {
       const outcome = [
@@ -2261,7 +2268,7 @@ workflow(
       prComments: prCommentNote,
       merged,
       deployed,
-      time: usage.outcome === "done" ? usage.value.line : "not reported",
+      time: finalUsage.outcome === "done" ? finalUsage.value.line : "not reported",
       artifacts: setup.artifacts,
     };
     });

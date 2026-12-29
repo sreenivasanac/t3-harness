@@ -26,7 +26,12 @@ test("time and tokens per step, with turns of a shared thread matched by time", 
 
 test("redactSecrets and buildReflectDigest redact keys, deduplicate failures, and stay bounded", () => {
   const key = "sk-proj-" + "Ab3".repeat(15);
+  const shortPw = "SmallSecret!";
+  const jsonSecret = "my-json-secret-value-987654";
   assert.equal(redactSecrets(`token ${key}`).includes("Ab3"), false);
+  assert.equal(redactSecrets(`PASSWORD=${shortPw}`).includes(shortPw), false);
+  assert.equal(redactSecrets(`{"API_KEY":"${jsonSecret}"}`).includes(jsonSecret), false);
+  assert.equal(redactSecrets("PASSWORD=none"), "PASSWORD=none");
   const steps = [
     { name: "build", kind: "agent", status: "done", threadId: "t1", startedAt: at(0), endedAt: at(30) },
     { name: "review-1~2", kind: "agent", status: "done", threadId: "t2", startedAt: at(30), endedAt: at(40) },
@@ -35,16 +40,23 @@ test("redactSecrets and buildReflectDigest redact keys, deduplicate failures, an
     run: { runId: "r1", startedAt: at(0) },
     steps,
     turnsOf: () => [],
-    failedItemsOf: (id) => (id === "t1" ? [{ tool: "bash", output: `Error at /tmp/a/123 using ${key}` }, { tool: "bash", output: "Error at /tmp/b/456 using other" }] : []),
+    failedItemsOf: (id) => (id === "t1" ? [
+      { tool: "bash", output: `Error at /tmp/a/123 using ${key}` },
+      { tool: "bash", output: `Failed with PASSWORD=${shortPw}` },
+      { tool: "bash", output: `Response {"API_KEY":"${jsonSecret}"}` },
+      { tool: "bash", output: "Error at /tmp/b/456 using other" },
+    ] : []),
     harness: "full",
     projectName: "demo",
-    results: `Key was ${key} ${"x".repeat(10000)}`,
+    results: `Key was ${key} PASSWORD=${shortPw} {"API_KEY":"${jsonSecret}"} ${"x".repeat(10000)}`,
     dismissedText: "- old declined idea",
     prUrl: "https://github.com/o/r/pull/1",
     merged: true,
     now: at(40),
   });
   assert.equal(digest.includes("Ab3"), false);
+  assert.equal(digest.includes(shortPw), false);
+  assert.equal(digest.includes(jsonSecret), false);
   assert.match(digest, /\[redacted key\]/);
   assert.match(digest, /review-1~2/);
   assert.match(digest, /old declined idea/);

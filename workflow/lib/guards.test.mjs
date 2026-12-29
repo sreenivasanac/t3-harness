@@ -391,14 +391,24 @@ test("resolveArtifactLink accepts run-local paths and non-loopback https URLs on
 test("detectZeroTestsRun catches zero-test green exits without flagging non-test or passing suites", () => {
   assert.equal(detectZeroTestsRun("uv run pytest", "collected 0 items\nno tests ran in 0.01s"), true);
   assert.equal(detectZeroTestsRun("node --test", "ℹ tests 0\nℹ pass 0\nℹ fail 0"), true);
+  assert.equal(detectZeroTestsRun("node --test", "# tests 0\n# pass 0\n# fail 0"), true);
+  assert.equal(detectZeroTestsRun("npm test", "ℹ tests 0\nℹ pass 0\nℹ fail 0"), true);
+  assert.equal(detectZeroTestsRun("pnpm test", "# tests 0\n# pass 0\n# fail 0"), true);
+  assert.equal(detectZeroTestsRun("mocha --grep DoesNotExist", "  0 passing (0ms)\n"), true);
+  assert.equal(detectZeroTestsRun("mocha", "  2 passing (12ms)\n"), false);
   assert.equal(detectZeroTestsRun("pnpm test", "No test files found, exiting with code 0"), true);
   assert.equal(detectZeroTestsRun("pnpm run test:unit", "Test Files  0 passed\nTests  0 total"), true);
   assert.equal(detectZeroTestsRun("cargo test", "running 0 tests\ntest result: ok. 0 passed; 0 failed"), true);
   assert.equal(detectZeroTestsRun("cargo test", "running 0 tests\ntest result: ok. 0 passed\nrunning 3 tests\ntest result: ok. 3 passed; 0 failed"), false);
   assert.equal(detectZeroTestsRun("go test ./...", "?   example.com/pkg\t[no test files]"), true);
+  assert.equal(detectZeroTestsRun("go test ./... -run DoesNotExist", "ok  example.com/pkg\t0.01s [no tests to run]"), true);
+  assert.equal(detectZeroTestsRun("go test ./...", "ok  example.com/empty\t0.01s [no tests to run]\nok  example.com/api\t0.12s"), false);
   assert.equal(detectZeroTestsRun("go test ./...", "?   example.com/empty\t[no test files]\nok  example.com/api\t0.12s"), false);
   assert.equal(detectZeroTestsRun("pnpm run typecheck", "collected 0 items"), false);
   assert.equal(detectZeroTestsRun("node --test", "ℹ tests 5\nℹ pass 5\nℹ fail 0"), false);
+  assert.equal(detectZeroTestsRun("node --test", "# tests 5\n# pass 5\n# fail 0"), false);
+  assert.equal(detectZeroTestsRun("npm test", "ℹ tests 3\nℹ pass 3\nℹ fail 0"), false);
+  assert.equal(detectZeroTestsRun("pnpm test", "# tests 3\n# pass 3\n# fail 0"), false);
 });
 
 test("shouldReflectRun enforces the balanced full-preset gate unless forced", () => {

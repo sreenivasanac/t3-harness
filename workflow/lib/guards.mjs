@@ -530,10 +530,14 @@ export function detectZeroTestsRun(command, output) {
   const text = String(output ?? "");
   if (!text.trim()) return false;
   if (/\bpytest\b/i.test(cmd) && /(collected 0 items|no tests ran)/i.test(text)) return true;
-  if (/\bnode\s+--test\b/i.test(cmd) && /^ℹ\s+tests\s+0$/m.test(text)) return true;
+  if (/(?:\bnode\s+--test\b|\b(?:pnpm|npm)\s+(?:run\s+)?test(?::[\w-]+)?\b)/i.test(cmd) && /^\s*(?:ℹ|#)\s+tests\s+0\s*$/m.test(text)) return true;
+  if (/\bmocha\b/i.test(cmd) && /^\s*0\s+passing\b/m.test(text) && !/^\s*[1-9]\d*\s+(?:passing|failing|pending)\b/m.test(text)) return true;
   if (/(No test files found|No tests found|\bTests:\s+0 total\b|\bTest Files\s+0\b)/i.test(text)) return true;
   if (/\bcargo\s+test\b/i.test(cmd) && /running 0 tests/i.test(text) && !/test result:\s*ok\.\s+[1-9]\d*\s+passed/i.test(text)) return true;
-  if (/\bgo\s+test\b/i.test(cmd) && /\[no test files\]/i.test(text) && !/^(?:ok\s+\S+|---\s+PASS:)/m.test(text)) return true;
+  if (/\bgo\s+test\b/i.test(cmd) && /\[no test files\]|\[no tests to run\]/i.test(text)) {
+    const ranAny = text.split(/\r?\n/).some((line) => (/^ok\s+\S+/.test(line) && !/\[no test files\]|\[no tests to run\]/i.test(line)) || /^---\s+PASS:/.test(line));
+    if (!ranAny) return true;
+  }
   return false;
 }
 
