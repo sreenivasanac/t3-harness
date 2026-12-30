@@ -826,7 +826,7 @@ const MergeCheckOut = Schema.Struct({
   findings: Schema.Array(Schema.Struct({ file: Schema.String, problem: Schema.String, fix: Schema.String })),
   worktree: Schema.optional(Schema.String),
 });
-const PrOut = Schema.Struct({ url: Schema.String, trackedSecrets: Schema.Array(Schema.String), worktree: Schema.optional(Schema.NullOr(Schema.String)) });
+const PrOut = Schema.Struct({ url: Schema.String, trackedSecrets: Schema.Array(Schema.String), worktree: Schema.String });
 const DeployOut = Schema.Struct({ status: Schema.Literals(["live", "failed"]), url: Schema.String, summary: Schema.String });
 const PrComment = Schema.Struct({ id: Schema.String, severity: Schema.String, file: Schema.String, line: Schema.NullOr(Schema.Number), url: Schema.String, body: Schema.String });
 const ModelSpec = Schema.Struct({
