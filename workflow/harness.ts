@@ -1,4 +1,4 @@
-// Multi-model coding harness (v22):
+// Multi-model coding harness (v23):
 //   triage -> preflight -> explore -> clarify (playback + visuals) -> plan (8 sections + proofs + access manifest) -> decisions -> plan check -> mockups/options -> approval
 //   -> access-gate (upfront keys/CLIs/binaries) -> build (worktree, Karpathy rules + ZERO_RUN guard) -> simplify (opt-in / >=400 lines) -> deterministic checks
 //   -> cross-vendor review/fix loop (fresh fixer worktrees, max 2 rounds) -> out-of-scope fixes -> CodeRabbit -> UI polish (opt-in)
@@ -852,7 +852,7 @@ const LimitMark = Schema.Struct({ resetAt: Schema.String, seenAt: Schema.String 
 workflow(
   "harness",
   {
-    version: 22,
+    version: 23,
     payload: Schema.Struct({
       project: Schema.String,
       task: Schema.String,
@@ -2119,17 +2119,86 @@ workflow(
         }
       }
       const verifyLine = verify ? `CodeRabbit Verify: ${verify.value.status}: ${verify.value.summary}${verify.value.bugs.length ? `\n${verify.value.bugs.join("\n")}` : ""}` : "";
-      const resultsWithVerify = [results, verifyLine].filter(Boolean).join("\n\n");
+      const hasPrUrl = /^https?:\/\//.test(prUrl);
+      const isGitHubPr = /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+/.test(prUrl);
+      const checks = (name) => pullRequests.wait(name, { project, url: prUrl }, { until: "checks", timeout: "1 hour" });
+      const passed = (at) => Option.isSome(at) && at.value.state === "open" && ["passing", "none"].includes(at.value.checks);
+      const comments = (name) => step.try(name, { returns: Schema.Array(PrComment) }, Effect.promise(() => prComments(prUrl)));
+      let prAt = Option.none();
+      let prHold = "";
+      const seenPrCommentIds = new Set();
+      let secondOpinionPushed = false;
 
-      // Merge only when nothing is left that a person should weigh first; otherwise ask.
+      // Wait for PR checks and fix serious CodeRabbit comments on every open PR (even when merge: false),
+      // skipping only when tracked secrets exist so the harness never auto-pushes on top of secrets.
+      if (hasPrUrl && pr.value.trackedSecrets.length === 0) {
+        // GitHub takes 15-60s to register checks/CodeRabbit on a newly created PR.
+        if (isGitHubPr && !verify) yield* sleep("pr-register", "90 seconds");
+        prAt = yield* checks("pr-checks");
+        if (passed(prAt)) {
+          // The check passes even when CodeRabbit left a serious comment, so the comments are read too. The builder
+          // answers them once; a new serious one on its fix, or comments that can't be read, go to the owner.
+          const first = yield* comments("pr-comments");
+          if (first.outcome === "failed") prHold = `CodeRabbit's comments on the pull request could not be read (${first.reason})`;
+          else if (first.value.length > 0) {
+            for (const c of first.value) seenPrCommentIds.add(c.id);
+            reworkEvents += 1;
+            const prBeforeSha = yield* step("sha0-pr-comments", { returns: Schema.String }, Effect.sync(() => git(project, ["rev-parse", `refs/heads/${branch}`])));
+            const answered = yield* must("fix-pr-comments", {
+              ...newThread("build"),
+              brief: brief("fix", { label: "CodeRabbit's comments on the pull request", findings: JSON.stringify(first.value, null, 2) }) +
+                PUSH_FIXES,
+              workspace: { type: "worktree", baseRef: branch },
+              returns: CodeRabbitOut,
+              timeout: "2 hours",
+            });
+            const prFf = yield* step("ff-pr-comments", { returns: FfOut }, Effect.sync(() => ffBranchFromWorktree(build.value.worktreePath, branch, prBeforeSha, answered.value.worktree, true)));
+            prCommentNote = answered.value.summary;
+            if (prFf.changed) {
+              const postPrChecks = yield* runChecks("checks-post-pr");
+              // Update verified/target SHA right after checks independently of comment holds so an override targets this commit.
+              if (postPrChecks.ok) {
+                finalChecksFailed = false;
+                for (let i = unchecked.length - 1; i >= 0; i--) {
+                  if (/^final checks?\b/.test(unchecked[i])) unchecked.splice(i, 1);
+                }
+                verifiedSha = postPrChecks.sha ?? (yield* step("verified-sha-post-pr", { returns: Schema.String }, Effect.sync(() => git(project, ["rev-parse", `refs/heads/${branch}`]))));
+                mergeTargetSha = verifiedSha;
+              } else {
+                finalChecksFailed = true;
+                verifiedSha = null;
+                mergeTargetSha = yield* step("target-sha-post-pr", { returns: Schema.String }, Effect.sync(() => git(project, ["rev-parse", `refs/heads/${branch}`])));
+              }
+              // CodeRabbit registers its check on the new commit a little after the push.
+              yield* sleep("pr-settle", "2 minutes");
+              prAt = yield* checks("pr-checks-2");
+              const second = yield* comments("pr-comments-2");
+              const seen = new Set(first.value.map((c) => c.id));
+              const fresh = second.outcome === "failed" ? [] : second.value.filter((c) => !seen.has(c.id));
+              if (second.outcome === "done") for (const c of second.value) seenPrCommentIds.add(c.id);
+              if (!postPrChecks.ok) prHold = `deterministic checks failed after fixing CodeRabbit comments`;
+              else if (second.outcome === "failed") prHold = `CodeRabbit's comments on the fixes could not be read (${second.reason})`;
+              else if (answered.value.blockers > 0) prHold = `the builder left ${answered.value.blockers} serious CodeRabbit comments unfixed: ${answered.value.summary}`;
+              else if (fresh.length) prHold = `CodeRabbit left ${fresh.length} new serious comments on the fixes: ${fresh.map((c) => c.url || c.file).join(", ")}`;
+            } else if (answered.value.blockers > 0) {
+              prHold = `the builder left ${answered.value.blockers} serious CodeRabbit comments unfixed: ${answered.value.summary}`;
+            }
+          }
+        }
+      }
+
+      const resultsForMerge = [results, verifyLine, prCommentNote ? `PR CodeRabbit fixes: ${prCommentNote}` : ""].filter(Boolean).join("\n\n");
+
+      // Merge only when nothing is left that a person should weigh first; otherwise ask once.
       const why = [
         pr.value.trackedSecrets.length ? `secret files are tracked in git: ${pr.value.trackedSecrets.join(", ")}` : "",
-        finalChecksFailed ? "final deterministic checks did not pass on the current commit" : "",
+        finalChecksFailed && !prHold.startsWith("deterministic checks failed") ? "final deterministic checks did not pass on the current commit" : "",
         test && test.value.status !== "PASSED" ? `the test loop ended ${test.value.status}` : "",
         verify && verify.value.status === "bugs" && verify.value.bugs.length > 0 ? `CodeRabbit Verify reported ${verify.value.bugs.length} bug(s)` : "",
         coderabbit && coderabbit.value.blockers > 0 ? `CodeRabbit left ${coderabbit.value.blockers} blockers` : "",
         r2 && r2.verdict === "Block" ? `the risk check says Block: ${r2.summary}` : "",
         unchecked.length ? `${unchecked.length} fixes from a last round were not re-checked` : "",
+        prHold,
       ].filter(Boolean);
       // At night a model from another vendor weighs the doubts, the builder answers what it found, and it looks once
       // more. Secrets in git, or a step that could not finish, leave the pull request open.
@@ -2140,7 +2209,7 @@ workflow(
           const first = yield* maybe(`review-${name}`, {
             ...newThread("review"),
             strictIndependent: true,
-            brief: brief("mergecheck", { ...planVars, branch, pr: prUrl, why: doubts.map((d) => `- ${d}`).join("\n"), results: resultsWithVerify }),
+            brief: brief("mergecheck", { ...planVars, branch, pr: prUrl, why: doubts.map((d) => `- ${d}`).join("\n"), results: resultsForMerge }),
             workspace: { type: "worktree", baseRef: branch },
             returns: MergeCheckOut,
             timeout: "2 hours",
@@ -2161,7 +2230,8 @@ workflow(
               timeout: "2 hours",
             });
             if (!fixed) return leave([...notes, "The builder could not finish the changes."].join("\n"));
-            yield* step(`ff-second-${name}`, { returns: FfOut }, Effect.sync(() => ffBranchFromWorktree(build.value.worktreePath, branch, secBeforeSha, fixed.value.worktree, true)));
+            const secFf = yield* step(`ff-second-${name}`, { returns: FfOut }, Effect.sync(() => ffBranchFromWorktree(build.value.worktreePath, branch, secBeforeSha, fixed.value.worktree, true)));
+            if (secFf.changed) secondOpinionPushed = true;
             const postSecondChecks = yield* runChecks(`checks-second-${name}`);
             if (!postSecondChecks.ok) return leave([...notes, "Deterministic checks failed after the second-opinion fixes."].join("\n"));
             verifiedSha = postSecondChecks.sha ?? (yield* step(`verified-sha-second-${name}`, { returns: Schema.String }, Effect.sync(() => git(project, ["rev-parse", `refs/heads/${branch}`]))));
@@ -2192,69 +2262,35 @@ workflow(
         { value: LEAVE_OPEN, description: "Recommended. Look at it first", recommended: true },
         { value: MERGE_ANYWAY, description: "Merge and deploy now" },
       ];
-      let mergeIt = stages.merge && cfg.merge !== false && /^https?:\/\//.test(prUrl);
-      if (mergeIt && why.length) {
-        const said = yield* choose("merge-anyway", "merge", `Merge ${branch}? ${why.join("; ")}`, { pr: prUrl, commit: mergeTargetSha, why }, mergeOptions, { atNight: secondOpinion("merge-anyway", why) });
-        mergeIt = said?.choice === MERGE_ANYWAY;
-        if (!mergeIt) notRun.push(`merge: left open (${why.join("; ")})`);
-      }
+      const mergeIt = stages.merge && cfg.merge !== false && hasPrUrl;
       if (mergeIt) {
-        const checks = (name) => pullRequests.wait(name, { project, url: prUrl }, { until: "checks", timeout: "1 hour" });
-        const passed = (at) => Option.isSome(at) && at.value.state === "open" && ["passing", "none"].includes(at.value.checks);
-        const comments = (name) => step.try(name, { returns: Schema.Array(PrComment) }, Effect.promise(() => prComments(prUrl)));
-        let at = yield* checks("pr-checks");
-        let hold = ""; // why the owner should look before the merge
-        if (passed(at)) {
-          // The check passes even when CodeRabbit left a serious comment, so the comments are read too. The builder
-          // answers them once; a new serious one on its fix, or comments that can't be read, go to the owner.
-          const first = yield* comments("pr-comments");
-          if (first.outcome === "failed") hold = `CodeRabbit's comments on the pull request could not be read (${first.reason})`;
-          else if (first.value.length > 0) {
-            reworkEvents += 1;
-            const prBeforeSha = yield* step("sha0-pr-comments", { returns: Schema.String }, Effect.sync(() => git(project, ["rev-parse", `refs/heads/${branch}`])));
-            const answered = yield* must("fix-pr-comments", {
-              ...newThread("build"),
-              brief: brief("fix", { label: "CodeRabbit's comments on the pull request", findings: JSON.stringify(first.value, null, 2) }) +
-                PUSH_FIXES,
-              workspace: { type: "worktree", baseRef: branch },
-              returns: CodeRabbitOut,
-              timeout: "2 hours",
-            });
-            yield* step("ff-pr-comments", { returns: FfOut }, Effect.sync(() => ffBranchFromWorktree(build.value.worktreePath, branch, prBeforeSha, answered.value.worktree, true)));
-            prCommentNote = answered.value.summary;
-            const postPrChecks = yield* runChecks("checks-post-pr");
-            // Update verified/target SHA right after checks independently of comment holds so an override targets this commit.
-            if (postPrChecks.ok) {
-              verifiedSha = postPrChecks.sha ?? (yield* step("verified-sha-post-pr", { returns: Schema.String }, Effect.sync(() => git(project, ["rev-parse", `refs/heads/${branch}`]))));
-              mergeTargetSha = verifiedSha;
-            } else {
-              verifiedSha = null;
-              mergeTargetSha = yield* step("target-sha-post-pr", { returns: Schema.String }, Effect.sync(() => git(project, ["rev-parse", `refs/heads/${branch}`])));
-            }
-            // CodeRabbit registers its check on the new commit a little after the push.
-            yield* sleep("pr-settle", "2 minutes");
-            at = yield* checks("pr-checks-2");
-            const second = yield* comments("pr-comments-2");
-            const seen = new Set(first.value.map((c) => c.id));
-            const fresh = second.outcome === "failed" ? [] : second.value.filter((c) => !seen.has(c.id));
-            if (!postPrChecks.ok) hold = `deterministic checks failed after fixing CodeRabbit comments`;
-            else if (second.outcome === "failed") hold = `CodeRabbit's comments on the fixes could not be read (${second.reason})`;
-            else if (answered.value.blockers > 0) hold = `the builder left ${answered.value.blockers} serious CodeRabbit comments unfixed: ${answered.value.summary}`;
-            else if (fresh.length) hold = `CodeRabbit left ${fresh.length} new serious comments on the fixes: ${fresh.map((c) => c.url || c.file).join(", ")}`;
-          }
-        }
-        let go = passed(at);
-        if (go && hold) {
-          const said = yield* choose("merge-comments", "merge", `Merge ${branch}? ${hold}`, { pr: prUrl, commit: mergeTargetSha, why: [hold] }, mergeOptions, { atNight: secondOpinion("merge-comments", [hold]) });
+        let go = pr.value.trackedSecrets.length === 0 ? passed(prAt) : true;
+        if (!go) {
+          notRun.push(`merge: the pull request's checks are ${Option.isSome(prAt) ? `${prAt.value.state}/${prAt.value.checks}` : "still pending after an hour"}${prHold ? ` (${prHold})` : ""}`);
+        } else if (why.length) {
+          const said = yield* choose("merge-anyway", "merge", `Merge ${branch}? ${why.join("; ")}`, { pr: prUrl, commit: mergeTargetSha, why }, mergeOptions, { atNight: secondOpinion("merge-anyway", why) });
           go = said?.choice === MERGE_ANYWAY;
-          if (!go) notRun.push(`merge: ${hold}`);
+          if (!go) notRun.push(`merge: left open (${why.join("; ")})`);
           else {
             // The question may have been open for hours: only a pull request whose checks still pass is merged.
-            at = yield* checks("pr-checks-3");
-            go = passed(at);
+            prAt = yield* checks("pr-checks-3");
+            go = passed(prAt);
             if (!go) notRun.push("merge: the pull request's checks no longer pass");
+            else if (secondOpinionPushed) {
+              const afterSecond = yield* comments("pr-comments-3");
+              if (afterSecond.outcome === "failed") {
+                go = false;
+                notRun.push(`merge: CodeRabbit's comments on the second-opinion fixes could not be read (${afterSecond.reason})`);
+              } else {
+                const freshAfterSecond = afterSecond.value.filter((c) => !seenPrCommentIds.has(c.id));
+                if (freshAfterSecond.length > 0) {
+                  go = false;
+                  notRun.push(`merge: CodeRabbit left ${freshAfterSecond.length} new serious comment(s) on the second-opinion fixes: ${freshAfterSecond.map((c) => c.url || c.file).join(", ")}`);
+                }
+              }
+            }
           }
-        } else if (!go) notRun.push(`merge: the pull request's checks are ${Option.isSome(at) ? `${at.value.state}/${at.value.checks}` : "still pending after an hour"}`);
+        }
         const expectedSha = verifiedSha ?? mergeTargetSha;
         if (go && expectedSha) {
           const prSha = yield* step("check-merge-sha", { returns: Schema.NullOr(Schema.String) }, Effect.promise(() => getPrHeadSha(prUrl)));
@@ -2273,6 +2309,12 @@ workflow(
             yield* step("merge", { returns: Schema.Void }, pullRequests.act({ project, url: prUrl }, "merge"));
           }
           merged = true;
+        }
+      } else if (hasPrUrl) {
+        if (pr.value.trackedSecrets.length) notRun.push(`pr: secret files are tracked in git: ${pr.value.trackedSecrets.join(", ")}`);
+        else {
+          if (!passed(prAt)) notRun.push(`pr-checks: the pull request's checks are ${Option.isSome(prAt) ? `${prAt.value.state}/${prAt.value.checks}` : "still pending after an hour"}`);
+          if (prHold) notRun.push(`pr-comments: ${prHold}`);
         }
       }
 
