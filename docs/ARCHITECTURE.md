@@ -1,4 +1,4 @@
-# t3-harness architecture and stage reference (v21)
+# t3-harness architecture and stage reference (v22)
 
 This document holds the detailed workflow stages, guards, config schemas, and file layout moved out of `README.md`.
 
@@ -91,7 +91,7 @@ All orchestration lives in `workflow/harness.ts` (`version: 21`). Steps exchange
 | `build` | `build` (worktree) | Builds in a fresh git worktree from `baseRef` with the resolved `{{checks}}` list injected, using inline Karpathy rules (surgical changes, no speculative bloat, 3-failed-fixes rethink rule) and conditional `paper-build.md` when Paper is used. Runs the Functional Verification Plan, bans silent fake fallbacks, enforces `ZERO_RUN`, and confirms commits ahead of `baseRef`. |
 | `simplify` | `build` thread | Opt-in (`false` in `full.json`). When enabled, runs one cleanup pass before review on diffs of 400 or more changed lines (`SIMPLIFY_MIN_LINES = 400`). |
 | `checks-build` | Code step | Runs configured or auto-detected checks in the clean build worktree (HEAD unchanged), failing runs that exit 0 with zero executed tests (`ZERO_RUN`). One fix turn on failure. If remaining failures are solely missing package scripts, asks the owner before dropping them for the run (never auto-dropped). |
-| `review` + `fix` | `review` (+ `review2`) + fresh `build` | Up to `reviewRounds` (default 2; 1 on `low` risk; 2 vendors when `risk` is `high` and providers differ, writing namespaced `review-<round>.json` and `review-<round>-b.json`). Default profile uses `full-access` for Cursor review roles so `pnpm`/test repros run while `guardReadOnlyWorktree` keeps worktrees clean. Flags speculative over-abstraction and `ZERO_RUN` tests. Every fix turn runs in a fresh worktree, adds a regression test when applicable, follows the 3-failed-fixes rethink rule, and fast-forwards `branch` via `merge --ff-only`. Stops early if the fixer makes zero commits (no-edit rework guard) or if fixes trigger the diff-growth guard (`>= 200` lines and `> 1.5x` initial diff). |
+| `review` + `fix` | `review` (+ `review2` on round 1) + fresh `build` | Up to `reviewRounds` (default 2; 1 on `low` risk; 2 vendors on round 1 when `risk` is `high` and providers differ, writing namespaced `review-<round>.json` and `review-<round>-b.json`, then single primary reviewer on delta rounds). Deduplicates non-minor findings before handing them to `fix-review-*`. Runs one verify-only pass (`review-verify`) when final-round fixes address blocking defects. Default profile uses `full-access` for Cursor review roles so `pnpm`/test repros run while `guardReadOnlyWorktree` keeps worktrees clean. Flags speculative over-abstraction and `ZERO_RUN` tests. Every fix turn runs in a fresh worktree, adds a regression test when applicable, follows the 3-failed-fixes rethink rule, and fast-forwards `branch` via `merge --ff-only`. Stops early if the fixer makes zero commits (no-edit rework guard) or if fixes trigger the diff-growth guard (`>= 200` lines and `> 1.5x` initial diff). |
 | `out-of-scope` | Code step + owner | Deduplicates side findings across rounds (max 6 per run; overflow goes to `follow-ups.json`). Clear fixes run without asking; trade-offs ask fix/save/ignore. Choosing `Ignore` on a stale base check drops it from active checks for the rest of the run. |
 | `coderabbit` | Code step + fresh `build` | Runs `cr-review --deep --agent --committed` once against merge base. Skips the agent when 0 findings. Fixes follow impact x probability (skipping `Minor` nits on indie apps unless `<5`-line obvious bugs). |
 | `polish` | `polish` (UI only) | Opt-in (`false` in `full.json`); UI visual grading now runs inside `test` by default. When enabled, runs a single visual grading pass, one fix pass, and one re-shoot. |
@@ -173,7 +173,7 @@ services:
 ## Repository layout and installed paths
 
 ```text
-workflow/harness.ts             main T3 Code workflow (v21)
+workflow/harness.ts             main T3 Code workflow (v22)
 workflow/limit-watchdog.ts      5-minute quota watchdog, caffeinate reconciler, and outbox delivery (v3)
 workflow/lib/guards.mjs         accessManifest, ZERO_RUN, caffeinate, outbox filter, shouldReflectRun, diff-growth, services.yaml, check detection, CodeRabbit parser (+ tests)
 workflow/lib/owner-away.mjs     quiet hours, risk-ranked decided-for-you list (+ tests)

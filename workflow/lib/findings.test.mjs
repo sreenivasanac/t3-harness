@@ -1,7 +1,7 @@
 // node --test workflow/lib/findings.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { addFindings, seriousComments, seriousInReviews } from "./findings.mjs";
+import { addFindings, dedupeFindings, seriousComments, seriousInReviews } from "./findings.mjs";
 
 const A = { summary: "alpha beta gamma delta", why: "a" };
 const B = { summary: "gamma delta epsilon zeta", why: "b" };
@@ -44,4 +44,64 @@ test("serious findings that are only in a review's text count too", () => {
   assert.deepEqual(found.map((f) => [f.id, f.severity, f.file]), [["7: a.ts: Two", "major", "a.ts"]]);
   assert.match(found[0].body, /Details of Two/);
   assert.doesNotMatch(found[0].body, /Three/);
+});
+
+test("dedupeFindings merges dual-reviewer duplicates without mutating inputs", () => {
+  const f1 = { severity: "major", file: "backend/app.py:12", line: null, summary: "missing validation for invalid quote budget", repro: "unproven (read only)" };
+  const f2 = { severity: "blocking", file: "backend/app.py:14", line: 14, summary: "missing validation for invalid quote budget", repro: "pytest tests/test_quote.py" };
+  const f3 = { severity: "major", file: "backend/app.py:40", line: 40, summary: "unbounded retry timeout leaks sockets", repro: "pytest tests/test_retry.py" };
+  const f4 = { severity: "major", file: "backend/other.py:12", line: 12, summary: "missing validation for invalid quote budget", repro: "pytest tests/test_other.py" };
+  const out = dedupeFindings([f1, f2, f3, f4]);
+  assert.equal(out.length, 3);
+  assert.deepEqual(out[0], {
+    severity: "blocking",
+    file: "backend/app.py:12",
+    line: 14,
+    summary: "missing validation for invalid quote budget",
+    repro: "pytest tests/test_quote.py",
+  });
+  assert.equal(out[1].summary, f3.summary);
+  assert.equal(out[2].file, f4.file);
+  assert.equal(f1.severity, "major");
+  assert.equal(f1.line, null);
+  assert.equal(f1.repro, "unproven (read only)");
+});
+
+test("dedupeFindings fills line and concrete repro when duplicate has equal or lower severity", () => {
+  const f1 = { severity: "blocking", file: "src/x.ts", line: null, summary: "cache race drops saved entry", repro: "unproven (read only)" };
+  const f2 = { severity: "major", file: "src/x.ts:88", line: 88, summary: "cache race drops saved entry cleanly", repro: "node --test x.test.mjs" };
+  const [merged] = dedupeFindings([f1, f2]);
+  assert.equal(merged.severity, "blocking");
+  assert.equal(merged.line, 88);
+  assert.equal(merged.repro, "node --test x.test.mjs");
+  assert.match(merged.summary, /cache race drops saved entry cleanly/);
+});
+
+test("dedupeFindings keeps similar findings on distant lines separate", () => {
+  const readLoop = { severity: "major", file: "io.py", line: 20, summary: "read retry loop never terminates" };
+  const writeLoop = { severity: "major", file: "io.py", line: 80, summary: "write retry loop never terminates" };
+  const out = dedupeFindings([readLoop, writeLoop]);
+  assert.equal(out.length, 2);
+  assert.equal(out[0].line, 20);
+  assert.equal(out[1].line, 80);
+});
+
+test("dedupeFindings anchors line proximity to retained item without chaining", () => {
+  const a = { severity: "major", file: "io.py", line: 10, summary: "retry loop never terminates cleanly" };
+  const b = { severity: "major", file: "io.py", line: 18, summary: "retry loop never terminates quickly" };
+  const c = { severity: "major", file: "io.py", line: 27, summary: "retry loop never terminates safely" };
+  const out = dedupeFindings([a, b, c]);
+  assert.equal(out.length, 2);
+  assert.equal(out[0].line, 10);
+  assert.equal(out[1].line, 27);
+});
+
+test("dedupeFindings preserves accumulated wording when severity increases on repeated summary", () => {
+  const a = { severity: "major", file: "io.py", line: 20, summary: "read retry loop never terminates" };
+  const b = { severity: "major", file: "io.py", line: 25, summary: "write retry loop never terminates" };
+  const c = { severity: "blocking", file: "io.py", line: 20, summary: "read retry loop never terminates" };
+  const [merged] = dedupeFindings([a, b, c]);
+  assert.equal(merged.severity, "blocking");
+  assert.match(merged.summary, /read retry loop never terminates/);
+  assert.match(merged.summary, /write retry loop never terminates/);
 });

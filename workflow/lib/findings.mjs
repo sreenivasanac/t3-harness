@@ -40,6 +40,54 @@ export function addFindings(groups, list) {
   return { fresh, repeats };
 }
 
+const SEVERITY_RANK = { blocking: 3, major: 2, minor: 1 };
+const isConcreteRepro = (r) => Boolean(r && !/^unproven\b/i.test(String(r).trim()));
+const lineOf = (f) => {
+  if (typeof f.line === "number" && Number.isFinite(f.line)) return f.line;
+  const m = /:(\d+)/.exec(f.file ?? "");
+  return m ? Number(m[1]) : null;
+};
+
+// Deduplicates review findings across dual reviewers using sameFinding without mutating inputs.
+// Keeps findings on distant lines separate, preserves distinct wording when merging, keeps the
+// highest severity, prefers concrete repro text over "unproven", and fills missing line numbers.
+export function dedupeFindings(list) {
+  const groups = [];
+  for (const f of list) {
+    const fLine = lineOf(f);
+    const group = groups.find((g) => {
+      const gLine = lineOf(g.item);
+      return g.reports.some((r) => sameFinding(r, f))
+        && (gLine == null || fLine == null || Math.abs(gLine - fLine) <= 10);
+    });
+    if (!group) {
+      groups.push({ item: { ...f }, reports: [f] });
+      continue;
+    }
+    const exactSummary = group.reports.some((r) => r.summary.trim().toLowerCase() === f.summary.trim().toLowerCase());
+    group.reports.push(f);
+    const item = group.item;
+    const prevSummary = item.summary;
+    const betterRepro = isConcreteRepro(f.repro)
+      ? f.repro
+      : (isConcreteRepro(item.repro) ? item.repro : (f.repro ?? item.repro));
+    if ((SEVERITY_RANK[f.severity] ?? 0) > (SEVERITY_RANK[item.severity] ?? 0)) {
+      item.severity = f.severity;
+      item.summary = exactSummary ? prevSummary : `${f.summary} (also reported: ${prevSummary})`;
+      if (f.line != null) item.line = f.line;
+      if (betterRepro !== undefined) item.repro = betterRepro;
+    } else {
+      if (!exactSummary) {
+        const where = fLine != null && fLine !== lineOf(item) ? ` (line ${fLine})` : "";
+        item.summary = `${item.summary}; also reported${where}: ${f.summary}`;
+      }
+      if (item.line == null && f.line != null) item.line = f.line;
+      if (!isConcreteRepro(item.repro) && isConcreteRepro(f.repro)) item.repro = f.repro;
+    }
+  }
+  return groups.map((g) => g.item);
+}
+
 const CODERABBIT = "coderabbitai[bot]";
 // The severity is an icon named after it plus the word in bold (2026-12), or an emoji and the word (older comments).
 const SEVERITY = /\/(critical|major)-\d+\.svg|(?:🔴|🟠)\s*(critical|major)/i;
