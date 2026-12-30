@@ -1,7 +1,7 @@
 // node --test workflow/lib/findings.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { addFindings, seriousComments, seriousInReviews } from "./findings.mjs";
+import { addFindings, dedupeFindings, seriousComments, seriousInReviews } from "./findings.mjs";
 
 const A = { summary: "alpha beta gamma delta", why: "a" };
 const B = { summary: "gamma delta epsilon zeta", why: "b" };
@@ -44,4 +44,34 @@ test("serious findings that are only in a review's text count too", () => {
   assert.deepEqual(found.map((f) => [f.id, f.severity, f.file]), [["7: a.ts: Two", "major", "a.ts"]]);
   assert.match(found[0].body, /Details of Two/);
   assert.doesNotMatch(found[0].body, /Three/);
+});
+
+test("dedupeFindings merges dual-reviewer duplicates without mutating inputs", () => {
+  const f1 = { severity: "major", file: "backend/app.py:12", line: null, summary: "missing validation for invalid quote budget", repro: "unproven (read only)" };
+  const f2 = { severity: "blocking", file: "backend/app.py:14", line: 14, summary: "missing validation for invalid quote budget", repro: "pytest tests/test_quote.py" };
+  const f3 = { severity: "major", file: "backend/app.py:40", line: 40, summary: "unbounded retry timeout leaks sockets", repro: "pytest tests/test_retry.py" };
+  const f4 = { severity: "major", file: "backend/other.py:12", line: 12, summary: "missing validation for invalid quote budget", repro: "pytest tests/test_other.py" };
+  const out = dedupeFindings([f1, f2, f3, f4]);
+  assert.equal(out.length, 3);
+  assert.deepEqual(out[0], {
+    severity: "blocking",
+    file: "backend/app.py:12",
+    line: 14,
+    summary: "missing validation for invalid quote budget",
+    repro: "pytest tests/test_quote.py",
+  });
+  assert.equal(out[1].summary, f3.summary);
+  assert.equal(out[2].file, f4.file);
+  assert.equal(f1.severity, "major");
+  assert.equal(f1.line, null);
+  assert.equal(f1.repro, "unproven (read only)");
+});
+
+test("dedupeFindings fills line and concrete repro when duplicate has equal or lower severity", () => {
+  const f1 = { severity: "blocking", file: "src/x.ts", line: null, summary: "cache race drops saved entry", repro: "unproven (read only)" };
+  const f2 = { severity: "major", file: "src/x.ts:88", line: 88, summary: "cache race drops saved entry cleanly", repro: "node --test x.test.mjs" };
+  const [merged] = dedupeFindings([f1, f2]);
+  assert.equal(merged.severity, "blocking");
+  assert.equal(merged.line, 88);
+  assert.equal(merged.repro, "node --test x.test.mjs");
 });

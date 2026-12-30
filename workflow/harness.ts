@@ -1,4 +1,4 @@
-// Multi-model coding harness (v21):
+// Multi-model coding harness (v22):
 //   triage -> preflight -> explore -> clarify (playback + visuals) -> plan (8 sections + proofs + access manifest) -> decisions -> plan check -> mockups/options -> approval
 //   -> access-gate (upfront keys/CLIs/binaries) -> build (worktree, Karpathy rules + ZERO_RUN guard) -> simplify (opt-in / >=400 lines) -> deterministic checks
 //   -> cross-vendor review/fix loop (fresh fixer worktrees, max 2 rounds) -> out-of-scope fixes -> CodeRabbit -> UI polish (opt-in)
@@ -36,7 +36,7 @@ import { homedir } from "node:os";
 import { join, resolve, dirname, basename } from "node:path";
 import { pickModel, earliestReset, readFallbacks, threadModel, hitDetails, knownOut, label as modelLabel } from "./lib/model-limits.mjs";
 import { threadLimit, configureThread, notifyThread, workflowShow } from "./lib/t3-cli.mjs";
-import { addFindings, seriousComments, seriousInReviews } from "./lib/findings.mjs";
+import { addFindings, dedupeFindings, seriousComments, seriousInReviews } from "./lib/findings.mjs";
 import { runReport, buildReflectDigest } from "./lib/run-report.mjs";
 import { readQuietHours, quietAt, decision, decisionsList } from "./lib/owner-away.mjs";
 import { diffGrowthExceeded, parseServicesYaml, formatServicesNote, detectChecks, readinessWarnings, parseCodeRabbitOutput, formatMetricRow, checkAccessManifest, resolveArtifactLink, detectZeroTestsRun, shouldReflectRun, startRunCaffeinate, stopRunCaffeinate, isMissingScriptFailure, findIgnoredCheckCommands } from "./lib/guards.mjs";
@@ -852,7 +852,7 @@ const LimitMark = Schema.Struct({ resetAt: Schema.String, seenAt: Schema.String 
 workflow(
   "harness",
   {
-    version: 21,
+    version: 22,
     payload: Schema.Struct({
       project: Schema.String,
       task: Schema.String,
@@ -1846,18 +1846,18 @@ workflow(
       return lines.length ? `Already recorded outside this task, with what was decided. Leave these out of \`outOfScope\`, in any wording:\n${lines.join("\n")}` : "";
     };
 
-    // Effective risk (planner rating): low gets one round; high gets two vendors each round.
+    // Effective risk (planner rating): low gets one round; high gets two vendors on round 1, single reviewer on delta rounds.
     const reviewRounds = effectivePlanRisk === "low" ? Math.min(1, cfg.limits.reviewRounds) : cfg.limits.reviewRounds;
     let prevReviewSha = branchProblem ? setup.baseRef : yield* step("review-sha-0", { returns: Schema.String }, Effect.sync(() => git(project, ["rev-parse", `refs/heads/${branch}`])));
-    const reviewer = (name, role, r, suffix = "") =>
+    const reviewer = (name, role, r, suffix = "", roundScopeOverride = null) =>
       must(name, {
         ...newThread(role),
         brief: brief("review", {
           ...planVars, round: r, checker: suffix, branch, previous, known: knownScope(),
           checks_summary: checksSummary(),
-          round_scope: r >= 2
+          round_scope: roundScopeOverride ?? (r >= 2
             ? `Round ${r} focus: first verify round ${r - 1}'s findings against the code, then review ONLY the new diff since round ${r - 1} (\`git diff ${prevReviewSha}...HEAD\`) for regressions. Do not re-open unchanged lines from round 1 unless a new bug was introduced.`
-            : "",
+            : ""),
         }),
         workspace: { type: "worktree", baseRef: branch },
         returns: ReviewOut,
@@ -1868,8 +1868,8 @@ workflow(
       const reviewedSha = r === 1 || branchProblem
         ? prevReviewSha
         : yield* step(`review-head-${r}`, { returns: Schema.String }, Effect.sync(() => git(project, ["rev-parse", `refs/heads/${branch}`])));
-      // A second reviewer only counts when it runs on another provider account than the first.
-      if (effectivePlanRisk === "high" && roleOf("review2")?.instanceId !== roleOf("review")?.instanceId) {
+      // Run the second reviewer on round 1 only, when it uses another provider account than the first.
+      if (r === 1 && effectivePlanRisk === "high" && roleOf("review2")?.instanceId !== roleOf("review")?.instanceId) {
         const [a, b] = yield* Effect.all([reviewer(`review-${r}`, "review", r, ""), reviewer(`review-${r}-b`, "review2", r, "-b")], { concurrency: 2 });
         yield* guardReadOnly(`review-${r}`, a.value.worktree);
         yield* guardReadOnly(`review-${r}-b`, b.value.worktree);
@@ -1889,10 +1889,10 @@ workflow(
       scope.push(...outside.filter((x) => !x.setup));
       // Asked now, so the next round and the later steps can use the answer.
       yield* handleScope(`setup-r${r}`, outside.filter((x) => x.setup), true);
-      const open = review.value.findings.filter((f) => f.severity !== "minor");
+      const open = dedupeFindings(review.value.findings.filter((f) => f.severity !== "minor"));
       if (review.value.verdict === "clean" || open.length === 0) break;
       reworkEvents += 1;
-      const fixed = yield* fix(`fix-review-${r}`, `review round ${r}`, JSON.stringify(review.value.findings, null, 2));
+      const fixed = yield* fix(`fix-review-${r}`, `review round ${r}`, JSON.stringify(open, null, 2));
       if (!fixed.changed) {
         const msg = `review round ${r}: fixer made no commits; stopping loop (${fixed.value.summary.slice(0, 120)})`;
         scopeLog.push(`- ${msg}`);
@@ -1912,11 +1912,30 @@ workflow(
       if (!postReviewChecks.ok && r === reviewRounds) {
         unchecked.push(...postReviewChecks.results.filter((x) => x.exitCode !== 0).map((x) => `check failed after review ${r}: ${x.command} (exit ${x.exitCode})`));
       }
-      if (r === reviewRounds) { unchecked.push(...open.map((f) => `review: ${f.summary} (${f.file})`)); break; }
       previous =
         `Findings from round ${r}:\n${JSON.stringify(open, null, 2)}\n\nThe builder's answer:\n${fixed.value.summary}\n\n` +
         (postReviewChecks.ok ? "" : `Deterministic checks failed after round ${r}'s fixes:\n${formatCheckFailures(postReviewChecks)}\n\n`) +
         "Check each finding is really fixed. Where the builder left one, its reason is a claim: judge it against the code and say whether it holds.";
+      if (r === reviewRounds) {
+        if (open.some((f) => f.severity === "blocking")) {
+          reviewerOn.clear();
+          const verify = yield* reviewer(
+            "review-verify",
+            "review",
+            r,
+            "-verify",
+            `Final verify-only check (no further fix round): verify each round ${r} finding against the code and inspect ONLY \`git diff ${prevReviewSha}...HEAD\` for regressions introduced by the final fixes. Report only findings that remain unfixed or newly introduced blocking/major regressions.`,
+          );
+          yield* guardReadOnly("review-verify", verify.value.worktree);
+          const verifyOpen = dedupeFindings(verify.value.findings.filter((f) => f.severity !== "minor"));
+          if (verify.value.verdict !== "clean" && verifyOpen.length > 0) {
+            unchecked.push(...verifyOpen.map((f) => `review: ${f.summary} (${f.file})`));
+          }
+        } else {
+          unchecked.push(...open.map((f) => `review: ${f.summary} (${f.file})`));
+        }
+        break;
+      }
     }
 
     // 6. The review's other out-of-scope findings.

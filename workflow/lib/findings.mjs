@@ -40,6 +40,37 @@ export function addFindings(groups, list) {
   return { fresh, repeats };
 }
 
+const SEVERITY_RANK = { blocking: 3, major: 2, minor: 1 };
+const isConcreteRepro = (r) => Boolean(r && !/^unproven\b/i.test(String(r).trim()));
+
+// Deduplicates review findings across dual reviewers using sameFinding without mutating inputs.
+// Keeps the highest severity, prefers concrete repro text over "unproven", and fills missing line numbers.
+export function dedupeFindings(list) {
+  const groups = [];
+  for (const f of list) {
+    const group = groups.find((g) => g.reports.some((r) => sameFinding(r, f)));
+    if (!group) {
+      groups.push({ item: { ...f }, reports: [f] });
+      continue;
+    }
+    group.reports.push(f);
+    const item = group.item;
+    const betterRepro = isConcreteRepro(f.repro)
+      ? f.repro
+      : (isConcreteRepro(item.repro) ? item.repro : (f.repro ?? item.repro));
+    if ((SEVERITY_RANK[f.severity] ?? 0) > (SEVERITY_RANK[item.severity] ?? 0)) {
+      item.severity = f.severity;
+      item.summary = f.summary;
+      if (f.line != null) item.line = f.line;
+      if (betterRepro !== undefined) item.repro = betterRepro;
+    } else {
+      if (item.line == null && f.line != null) item.line = f.line;
+      if (!isConcreteRepro(item.repro) && isConcreteRepro(f.repro)) item.repro = f.repro;
+    }
+  }
+  return groups.map((g) => g.item);
+}
+
 const CODERABBIT = "coderabbitai[bot]";
 // The severity is an icon named after it plus the word in bold (2026-12), or an emoji and the word (older comments).
 const SEVERITY = /\/(critical|major)-\d+\.svg|(?:🔴|🟠)\s*(critical|major)/i;
