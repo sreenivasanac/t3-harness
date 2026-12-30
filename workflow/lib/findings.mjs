@@ -55,11 +55,11 @@ export function dedupeFindings(list) {
   const groups = [];
   for (const f of list) {
     const fLine = lineOf(f);
-    const group = groups.find((g) => g.reports.some((r) => {
-      if (!sameFinding(r, f)) return false;
-      const rLine = lineOf(r);
-      return rLine == null || fLine == null || Math.abs(rLine - fLine) <= 10;
-    }));
+    const group = groups.find((g) => {
+      const gLine = lineOf(g.item);
+      return g.reports.some((r) => sameFinding(r, f))
+        && (gLine == null || fLine == null || Math.abs(gLine - fLine) <= 10);
+    });
     if (!group) {
       groups.push({ item: { ...f }, reports: [f] });
       continue;
@@ -73,7 +73,7 @@ export function dedupeFindings(list) {
       : (isConcreteRepro(item.repro) ? item.repro : (f.repro ?? item.repro));
     if ((SEVERITY_RANK[f.severity] ?? 0) > (SEVERITY_RANK[item.severity] ?? 0)) {
       item.severity = f.severity;
-      item.summary = exactSummary ? f.summary : `${f.summary} (also reported: ${prevSummary})`;
+      item.summary = exactSummary ? prevSummary : `${f.summary} (also reported: ${prevSummary})`;
       if (f.line != null) item.line = f.line;
       if (betterRepro !== undefined) item.repro = betterRepro;
     } else {

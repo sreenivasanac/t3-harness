@@ -85,3 +85,23 @@ test("dedupeFindings keeps similar findings on distant lines separate", () => {
   assert.equal(out[0].line, 20);
   assert.equal(out[1].line, 80);
 });
+
+test("dedupeFindings anchors line proximity to retained item without chaining", () => {
+  const a = { severity: "major", file: "io.py", line: 10, summary: "retry loop never terminates cleanly" };
+  const b = { severity: "major", file: "io.py", line: 18, summary: "retry loop never terminates quickly" };
+  const c = { severity: "major", file: "io.py", line: 27, summary: "retry loop never terminates safely" };
+  const out = dedupeFindings([a, b, c]);
+  assert.equal(out.length, 2);
+  assert.equal(out[0].line, 10);
+  assert.equal(out[1].line, 27);
+});
+
+test("dedupeFindings preserves accumulated wording when severity increases on repeated summary", () => {
+  const a = { severity: "major", file: "io.py", line: 20, summary: "read retry loop never terminates" };
+  const b = { severity: "major", file: "io.py", line: 25, summary: "write retry loop never terminates" };
+  const c = { severity: "blocking", file: "io.py", line: 20, summary: "read retry loop never terminates" };
+  const [merged] = dedupeFindings([a, b, c]);
+  assert.equal(merged.severity, "blocking");
+  assert.match(merged.summary, /read retry loop never terminates/);
+  assert.match(merged.summary, /write retry loop never terminates/);
+});

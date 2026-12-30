@@ -1928,12 +1928,13 @@ workflow(
           );
           yield* guardReadOnly("review-verify", verify.value.worktree);
           const verifyOutside = verify.value.outOfScope ?? [];
+          const verifySetup = verifyOutside.filter((x) => x.setup);
           scope.push(...verifyOutside.filter((x) => !x.setup));
-          yield* handleScope("setup-verify", verifyOutside.filter((x) => x.setup), true);
+          yield* handleScope("setup-verify", verifySetup, true);
           const verifyOpen = dedupeFindings(verify.value.findings.filter((f) => f.severity !== "minor"));
           if (verify.value.verdict !== "clean" && verifyOpen.length > 0) {
             unchecked.push(...verifyOpen.map((f) => `review: ${f.summary} (${f.file})`));
-          } else if (verify.value.verdict !== "clean") {
+          } else if (verify.value.verdict !== "clean" || verifySetup.length > 0) {
             unchecked.push(...open.map((f) => `review: ${f.summary} (${f.file})`));
           }
         } else {
