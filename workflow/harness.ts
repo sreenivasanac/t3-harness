@@ -1927,9 +1927,14 @@ workflow(
             `Final verify-only check (no further fix round): verify each round ${r} finding against the code and inspect ONLY \`git diff ${prevReviewSha}...HEAD\` for regressions introduced by the final fixes. Report only findings that remain unfixed or newly introduced blocking/major regressions.`,
           );
           yield* guardReadOnly("review-verify", verify.value.worktree);
+          const verifyOutside = verify.value.outOfScope ?? [];
+          scope.push(...verifyOutside.filter((x) => !x.setup));
+          yield* handleScope("setup-verify", verifyOutside.filter((x) => x.setup), true);
           const verifyOpen = dedupeFindings(verify.value.findings.filter((f) => f.severity !== "minor"));
           if (verify.value.verdict !== "clean" && verifyOpen.length > 0) {
             unchecked.push(...verifyOpen.map((f) => `review: ${f.summary} (${f.file})`));
+          } else if (verify.value.verdict !== "clean") {
+            unchecked.push(...open.map((f) => `review: ${f.summary} (${f.file})`));
           }
         } else {
           unchecked.push(...open.map((f) => `review: ${f.summary} (${f.file})`));

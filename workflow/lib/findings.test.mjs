@@ -74,4 +74,14 @@ test("dedupeFindings fills line and concrete repro when duplicate has equal or l
   assert.equal(merged.severity, "blocking");
   assert.equal(merged.line, 88);
   assert.equal(merged.repro, "node --test x.test.mjs");
+  assert.match(merged.summary, /cache race drops saved entry cleanly/);
+});
+
+test("dedupeFindings keeps similar findings on distant lines separate", () => {
+  const readLoop = { severity: "major", file: "io.py", line: 20, summary: "read retry loop never terminates" };
+  const writeLoop = { severity: "major", file: "io.py", line: 80, summary: "write retry loop never terminates" };
+  const out = dedupeFindings([readLoop, writeLoop]);
+  assert.equal(out.length, 2);
+  assert.equal(out[0].line, 20);
+  assert.equal(out[1].line, 80);
 });
