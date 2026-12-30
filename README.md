@@ -1,6 +1,6 @@
 # t3-harness
 
-A multi-model coding harness and software factory for [T3 Code](https://github.com/pingdotgg/t3code) (`v23`). Give it a task and it handles clarifying questions, cross-model planning, UI mockups, an upfront API-key check, isolated builds, code review, real-user visual and audio QA, security checks, PR-based Verify (opt-in), exact-commit merges, deploys, and gated self-reflection on long runs.
+A multi-model coding harness and software factory for [T3 Code](https://github.com/pingdotgg/t3code) (`v24`). Give it a task and it handles clarifying questions, cross-model planning, UI mockups, an upfront API-key check, isolated builds, code review, real-user visual and audio QA, security checks, PR-based Verify (opt-in), exact-commit merges, deploys, and gated self-reflection on long runs.
 
 [Visual tour](#console-and-review-views) | [How it works](#how-it-works) | [Presets and models](#presets-and-default-models) | [Quick start](#quick-start) | [Architecture reference](docs/ARCHITECTURE.md)
 
@@ -92,7 +92,7 @@ On macOS, `install.sh` registers the Console LaunchAgent (`:4317`), publishes it
 
 ## Status and privacy
 
-- Tested on macOS with T3 Code `0.1.17` and Plannotator `0.29.56` (workflow `v23`). Windows and Linux are untested.
+- Tested on macOS with T3 Code `0.1.17` and Plannotator `0.29.56` (workflow `v24`). Windows and Linux are untested.
 - The Console runs locally (loopback bind, tailnet-only via `tailscale serve`), protects API calls with a token cookie and Host/Origin checks, serves only run artifacts, and renders HTML mockups in sandboxed frames.
 - Plannotator runs with sharing, telemetry, web reading, and its AI helper disabled. Agent steps send code to the providers configured in T3 Code.
 

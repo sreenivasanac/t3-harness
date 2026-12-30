@@ -100,3 +100,52 @@ test("runReport and buildReflectDigest fall back to threadModelOf when turns omi
   assert.match(digest, /\| review-1 \| gpt-6\.3-astra \| 5m \|/);
   assert.match(digest, /\| review-2 \| gemini-4-neon \| 5m \|/);
 });
+
+test("buildReflectDigest collapses long uv guard errors and preserves late results sections", () => {
+  const steps = [{ name: "build", kind: "agent", threadId: "t1", startedAt: at(0), endedAt: at(10) }];
+  const longErrors = Array.from({ length: 6 }, (_, i) => ({
+    tool: "bash",
+    output: `uv guard blocked command in /Users/example/.t3/worktrees/project-name-with-a-very-long-segment-${i}/backend/sub/dir/nested/deep/path/file_${i}.py running \`${"pytest tests/unit/test_module_" + i + ".py "}${"--flag=value ".repeat(20)}\``,
+  }));
+  const longEarlyResults = [
+    `Build: ${"a".repeat(10500)}`,
+    "CodeRabbit: 0 blockers left",
+    "Test: PASSED; report test-1/report.md",
+    "PR: https://github.com/o/r/pull/9 (merged: false)",
+    "Deploy: live https://demo.example.com",
+  ].join("\n\n");
+  const digest = buildReflectDigest({
+    run: { runId: "r3", startedAt: at(0) },
+    steps,
+    turnsOf: () => [],
+    failedItemsOf: () => longErrors,
+    results: longEarlyResults,
+    dismissedText: "- keep dismissed note",
+    now: at(10),
+  });
+  assert.match(digest, /- x6 bash: uv guard blocked command in <path> running <x>/);
+  assert.match(digest, /CodeRabbit: 0 blockers left/);
+  assert.match(digest, /Test: PASSED; report test-1\/report\.md/);
+  assert.match(digest, /PR: https:\/\/github\.com\/o\/r\/pull\/9/);
+  assert.match(digest, /Deploy: live https:\/\/demo\.example\.com/);
+  assert.match(digest, /keep dismissed note/);
+  assert.ok(digest.length <= 24000);
+
+  const manySections = [
+    ...Array.from({ length: 12 }, (_, i) => `Section ${i}: ${"b".repeat(1380)}`),
+    "PR: https://github.com/o/r/pull/10 (merged: false)",
+    "Deploy: none",
+  ].join("\n\n");
+  const digest2 = buildReflectDigest({
+    run: { runId: "r4", startedAt: at(0) },
+    steps,
+    turnsOf: () => [],
+    results: manySections,
+    dismissedText: "- preserve dismissed too",
+    now: at(10),
+  });
+  assert.match(digest2, /PR: https:\/\/github\.com\/o\/r\/pull\/10/);
+  assert.match(digest2, /Deploy: none/);
+  assert.match(digest2, /preserve dismissed too/);
+  assert.ok(digest2.length <= 24000);
+});

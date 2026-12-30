@@ -1,4 +1,4 @@
-// Multi-model coding harness (v23):
+// Multi-model coding harness (v24):
 //   triage -> preflight -> explore -> clarify (playback + visuals) -> plan (8 sections + proofs + access manifest) -> decisions -> plan check -> mockups/options -> approval
 //   -> access-gate (upfront keys/CLIs/binaries) -> build (worktree, Karpathy rules + ZERO_RUN guard) -> simplify (opt-in / >=400 lines) -> deterministic checks
 //   -> cross-vendor review/fix loop (fresh fixer worktrees, max 2 rounds) -> out-of-scope fixes -> CodeRabbit -> UI polish (opt-in)
@@ -826,7 +826,7 @@ const MergeCheckOut = Schema.Struct({
   findings: Schema.Array(Schema.Struct({ file: Schema.String, problem: Schema.String, fix: Schema.String })),
   worktree: Schema.optional(Schema.String),
 });
-const PrOut = Schema.Struct({ url: Schema.String, trackedSecrets: Schema.Array(Schema.String) });
+const PrOut = Schema.Struct({ url: Schema.String, trackedSecrets: Schema.Array(Schema.String), worktree: Schema.optional(Schema.NullOr(Schema.String)) });
 const DeployOut = Schema.Struct({ status: Schema.Literals(["live", "failed"]), url: Schema.String, summary: Schema.String });
 const PrComment = Schema.Struct({ id: Schema.String, severity: Schema.String, file: Schema.String, line: Schema.NullOr(Schema.Number), url: Schema.String, body: Schema.String });
 const ModelSpec = Schema.Struct({
@@ -852,7 +852,7 @@ const LimitMark = Schema.Struct({ resetAt: Schema.String, seenAt: Schema.String 
 workflow(
   "harness",
   {
-    version: 23,
+    version: 24,
     payload: Schema.Struct({
       project: Schema.String,
       task: Schema.String,
@@ -2097,13 +2097,47 @@ workflow(
         "If that file is missing or lacks a section, write the body yourself with these sections: Summary, Changes, Out-of-scope findings, " +
         `Testing (status ${test ? test.value.status : "not run"}${test ? `, report ${test.value.reportPath}` : ""}; every command run and its result, and the proof for each requirement), ` +
         `and Risk assessment${r2 ? ` (${r2.score}/10, ${r2.level}, ${r2.verdict}: ${r2.summary})` : ""}.`;
-      const pr = yield* must("pr", { thread: buildThread, brief: brief("pr", { branch, body_line }), returns: PrOut, timeout: "1 hour" });
+      const prBeforeSha = yield* step("sha0-pr", { returns: Schema.String }, Effect.sync(() => git(project, ["rev-parse", `refs/heads/${branch}`])));
+      const pr = yield* must("pr", {
+        ...newThread("build"),
+        brief: brief("pr", { branch, body_line }),
+        workspace: { type: "worktree", baseRef: branch },
+        returns: PrOut,
+        timeout: "1 hour",
+      });
       prUrl = pr.value.url;
+      const hasPrUrl = /^https?:\/\//.test(prUrl);
+      const isGitHubPr = /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+/.test(prUrl);
       // Ties the run to its pull request, so the PR's view and `t3 workflow list --subject <url>` show it.
-      if (/^https?:\/\//.test(prUrl)) yield* subject(prUrl);
+      if (hasPrUrl) yield* subject(prUrl);
+      if (pr.value.worktree && pr.value.trackedSecrets.length === 0) {
+        const prOpenFf = yield* step("ff-pr", { returns: FfOut }, Effect.sync(() =>
+          ffBranchFromWorktree(build.value.worktreePath, branch, prBeforeSha, pr.value.worktree, hasPrUrl)
+        ));
+        if (prOpenFf.changed) {
+          if (activeChecks.length > 0) {
+            const postPrOpenChecks = yield* runChecks("checks-pr");
+            if (postPrOpenChecks.ok) {
+              finalChecksFailed = false;
+              for (let i = unchecked.length - 1; i >= 0; i--) {
+                if (/^final checks?\b/.test(unchecked[i])) unchecked.splice(i, 1);
+              }
+              verifiedSha = postPrOpenChecks.sha ?? prOpenFf.sha;
+              mergeTargetSha = verifiedSha;
+            } else {
+              finalChecksFailed = true;
+              verifiedSha = null;
+              mergeTargetSha = prOpenFf.sha;
+            }
+          } else {
+            verifiedSha = prOpenFf.sha;
+            mergeTargetSha = prOpenFf.sha;
+          }
+        }
+      }
 
       // CodeRabbit Verify runs against the open GitHub PR (local CLI verify is disabled upstream).
-      if (stages.verify && plan.value.hasUi && platform === "web" && settings.verify !== false && /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+/.test(prUrl)) {
+      if (stages.verify && plan.value.hasUi && platform === "web" && settings.verify !== false && isGitHubPr) {
         verify = yield* maybe("verify", { ...newThread("test"), brief: brief("verify", { pr: prUrl, branch, head_sha: mergeTargetSha ?? "", setup_allowed: "no" }), workspace: { type: "worktree", baseRef: branch }, returns: VerifyOut, timeout: "1 hour" });
         if (verify?.value?.worktree) yield* guardReadOnly("verify", verify.value.worktree);
         if (verify && verify.value.status === "not-onboarded") {
@@ -2119,8 +2153,6 @@ workflow(
         }
       }
       const verifyLine = verify ? `CodeRabbit Verify: ${verify.value.status}: ${verify.value.summary}${verify.value.bugs.length ? `\n${verify.value.bugs.join("\n")}` : ""}` : "";
-      const hasPrUrl = /^https?:\/\//.test(prUrl);
-      const isGitHubPr = /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+/.test(prUrl);
       const checks = (name) => pullRequests.wait(name, { project, url: prUrl }, { until: "checks", timeout: "1 hour" });
       const passed = (at) => Option.isSome(at) && at.value.state === "open" && ["passing", "none"].includes(at.value.checks);
       const comments = (name) => step.try(name, { returns: Schema.Array(PrComment) }, Effect.promise(() => prComments(prUrl)));
