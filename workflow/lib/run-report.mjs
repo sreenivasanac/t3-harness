@@ -52,9 +52,32 @@ const SECRET_RE = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PR
 export const redactSecrets = (text) => String(text ?? "").replace(SECRET_RE, "[redacted key]");
 
 const normalizeErr = (err) => {
-  const first = redactSecrets(String(err ?? "")).trim().split("\n")[0].slice(0, 200);
-  return first.replace(/\/[\w\-./~@+]+/g, "<path>").replace(/\d+/g, "N").replace(/"[^"]*"|`[^`]*`/g, "<x>").slice(0, 140);
+  const firstLine = redactSecrets(String(err ?? "")).split(/\r?\n/).find((l) => l.trim()) ?? "";
+  return firstLine
+    .trim()
+    .slice(0, 800)
+    .replace(/"[^"]*"|`[^`]*`/g, "<x>")
+    .replace(/\/[\w\-./~@+]+/g, "<path>")
+    .replace(/\d+/g, "N")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 140);
 };
+
+// Keeps early verbose sections from crowding out late CodeRabbit/Test/PR/Deploy summaries.
+function trimResultsSections(text, maxSection = 1400, maxTotal = 14000) {
+  const sections = redactSecrets(text).trim().split(/\n{2,}/).filter(Boolean);
+  if (!sections.length) return "";
+  const clipSection = (s, cap) => (s.length <= cap ? s : `${s.slice(0, Math.max(0, cap - 16)).trimEnd()}\n... [truncated]`);
+  let clipped = sections.map((s) => clipSection(s, maxSection));
+  let joined = clipped.join("\n\n");
+  if (joined.length > maxTotal) {
+    const dynCap = Math.max(80, Math.floor((maxTotal - (sections.length - 1) * 2) / sections.length));
+    clipped = sections.map((s) => clipSection(s, Math.min(maxSection, dynCap)));
+    joined = clipped.join("\n\n");
+  }
+  return joined.slice(0, maxTotal);
+}
 
 // Bounded, secret-redacted reflection dossier for long-run self-reflection (<= 24,000 chars).
 export function buildReflectDigest({
@@ -79,14 +102,21 @@ export function buildReflectDigest({
   const topFails = [...failCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 25).map(([k, n]) => `- x${n} ${k}`);
 
   const dismissed = redactSecrets(dismissedText).trim().slice(0, 4000);
-  const parts = [
+  const headParts = [
     `# Reflection digest — ${projectName || "project"} (${run.runId ?? run.id ?? "run"})`,
     `- Preset: ${harness}\n- PR: ${prUrl ?? "none"} (merged: ${merged})\n- Deploy: ${deployedUrl ?? "none"}\n- Time: ${line} (${activeMinutes}m active, ${agentSteps} agent steps)`,
     `## Time and tokens\n\n${table}`,
     retryLines.length ? `## Retries, fallbacks, and failures\n\n${retryLines.join("\n")}` : "## Retries, fallbacks, and failures\n\nNone.",
     topFails.length ? `## Top failed tool/command outputs\n\n${topFails.join("\n")}` : "## Top failed tool/command outputs\n\nNone.",
-    `## Run results summary\n\n${redactSecrets(results).slice(0, 8000)}`,
-    dismissed ? `## Previously dismissed proposals (do not re-propose)\n\n${dismissed}` : "",
+  ];
+  const dismissedSection = dismissed ? `## Previously dismissed proposals (do not re-propose)\n\n${dismissed}` : "";
+  const resultsHeader = "## Run results summary\n\n";
+  const overhead = headParts.join("\n\n").length + 2 + resultsHeader.length + (dismissedSection ? 2 + dismissedSection.length : 0);
+  const resultsBudget = Math.max(2000, Math.min(14000, 24000 - overhead));
+  const parts = [
+    ...headParts,
+    `${resultsHeader}${trimResultsSections(results, 1400, resultsBudget)}`,
+    dismissedSection,
   ].filter(Boolean);
   return redactSecrets(parts.join("\n\n")).slice(0, 24000);
 }

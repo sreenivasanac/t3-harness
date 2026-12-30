@@ -41,7 +41,7 @@ Optional input: `"harness": "quick"` (else the project's `.t3/harness.json`, els
 - **Night hours (10 PM to 8 AM in California):** questions, plan approval included, take their recommended option instead of waiting, and one left open in the evening does so at 10 PM (or half an hour after it was asked, if that is later). A first deploy goes ahead at its recommended address. A doubtful merge gets a second opinion from a model other than the builder (`review-merge-anyway`, prompt `mergecheck.md`), which leans towards merging; secrets in git always wait for the owner. Change or switch them off in `~/.t3/harness/quiet-hours.json` (`from`, `to`, `timeZone`, `"off": true`).
 - **What was decided for the owner:** the run's result (`decidedForYou`), `decided-for-you.md` in the run folder, and the end message to `notifyThread` list each question with the option taken and the options not taken. Show the owner that list in full in your final report, don't summarise it away.
 
-## Key stages and defaults (v23)
+## Key stages and defaults (v24)
 
 - `stages.planCheck`: for medium/high-risk plans (low-risk plans skip it), a second model (`roles.planReview`, else the review role) checks the plan before the owner sees it (blocking/major findings, owner decision coverage, and `Review Focus`).
 - `access-gate`: after plan approval and before `build`, checks `accessManifest` keys/CLIs/binaries in one upfront batch (never auto-skipped during night hours; ignores `requiredFor: "deploy"` when `deploy: false` or `merge: false`; deposits go to `~/.locker/keys.txt` or Tailscale webhook `:4319/deposit`).
