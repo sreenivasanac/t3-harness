@@ -2126,6 +2126,8 @@ workflow(
       const comments = (name) => step.try(name, { returns: Schema.Array(PrComment) }, Effect.promise(() => prComments(prUrl)));
       let prAt = Option.none();
       let prHold = "";
+      const seenPrCommentIds = new Set();
+      let secondOpinionPushed = false;
 
       // Wait for PR checks and fix serious CodeRabbit comments on every open PR (even when merge: false),
       // skipping only when tracked secrets exist so the harness never auto-pushes on top of secrets.
@@ -2139,6 +2141,7 @@ workflow(
           const first = yield* comments("pr-comments");
           if (first.outcome === "failed") prHold = `CodeRabbit's comments on the pull request could not be read (${first.reason})`;
           else if (first.value.length > 0) {
+            for (const c of first.value) seenPrCommentIds.add(c.id);
             reworkEvents += 1;
             const prBeforeSha = yield* step("sha0-pr-comments", { returns: Schema.String }, Effect.sync(() => git(project, ["rev-parse", `refs/heads/${branch}`])));
             const answered = yield* must("fix-pr-comments", {
@@ -2172,6 +2175,7 @@ workflow(
               const second = yield* comments("pr-comments-2");
               const seen = new Set(first.value.map((c) => c.id));
               const fresh = second.outcome === "failed" ? [] : second.value.filter((c) => !seen.has(c.id));
+              if (second.outcome === "done") for (const c of second.value) seenPrCommentIds.add(c.id);
               if (!postPrChecks.ok) prHold = `deterministic checks failed after fixing CodeRabbit comments`;
               else if (second.outcome === "failed") prHold = `CodeRabbit's comments on the fixes could not be read (${second.reason})`;
               else if (answered.value.blockers > 0) prHold = `the builder left ${answered.value.blockers} serious CodeRabbit comments unfixed: ${answered.value.summary}`;
@@ -2226,7 +2230,8 @@ workflow(
               timeout: "2 hours",
             });
             if (!fixed) return leave([...notes, "The builder could not finish the changes."].join("\n"));
-            yield* step(`ff-second-${name}`, { returns: FfOut }, Effect.sync(() => ffBranchFromWorktree(build.value.worktreePath, branch, secBeforeSha, fixed.value.worktree, true)));
+            const secFf = yield* step(`ff-second-${name}`, { returns: FfOut }, Effect.sync(() => ffBranchFromWorktree(build.value.worktreePath, branch, secBeforeSha, fixed.value.worktree, true)));
+            if (secFf.changed) secondOpinionPushed = true;
             const postSecondChecks = yield* runChecks(`checks-second-${name}`);
             if (!postSecondChecks.ok) return leave([...notes, "Deterministic checks failed after the second-opinion fixes."].join("\n"));
             verifiedSha = postSecondChecks.sha ?? (yield* step(`verified-sha-second-${name}`, { returns: Schema.String }, Effect.sync(() => git(project, ["rev-parse", `refs/heads/${branch}`]))));
@@ -2271,6 +2276,19 @@ workflow(
             prAt = yield* checks("pr-checks-3");
             go = passed(prAt);
             if (!go) notRun.push("merge: the pull request's checks no longer pass");
+            else if (secondOpinionPushed) {
+              const afterSecond = yield* comments("pr-comments-3");
+              if (afterSecond.outcome === "failed") {
+                go = false;
+                notRun.push(`merge: CodeRabbit's comments on the second-opinion fixes could not be read (${afterSecond.reason})`);
+              } else {
+                const freshAfterSecond = afterSecond.value.filter((c) => !seenPrCommentIds.has(c.id));
+                if (freshAfterSecond.length > 0) {
+                  go = false;
+                  notRun.push(`merge: CodeRabbit left ${freshAfterSecond.length} new serious comment(s) on the second-opinion fixes: ${freshAfterSecond.map((c) => c.url || c.file).join(", ")}`);
+                }
+              }
+            }
           }
         }
         const expectedSha = verifiedSha ?? mergeTargetSha;
