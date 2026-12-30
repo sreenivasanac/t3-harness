@@ -1,4 +1,4 @@
-# t3-harness architecture and stage reference (v22)
+# t3-harness architecture and stage reference (v23)
 
 This document holds the detailed workflow stages, guards, config schemas, and file layout moved out of `README.md`.
 
@@ -61,7 +61,7 @@ flowchart TD
 
 ## Stage reference
 
-All orchestration lives in `workflow/harness.ts` (`version: 21`). Steps exchange typed `Schema.Struct` outputs, and owner questions pause cleanly through T3 Code's `ask` primitive so runs survive restarts.
+All orchestration lives in `workflow/harness.ts` (`version: 23`). Steps exchange typed `Schema.Struct` outputs, and owner questions pause cleanly through T3 Code's `ask` primitive so runs survive restarts.
 
 ### 1. Intake and setup
 
@@ -103,9 +103,9 @@ All orchestration lives in `workflow/harness.ts` (`version: 21`). Steps exchange
 | Step | Who runs it | Behavior |
 |---|---|---|
 | `risk` | `risk` | Focused Security & Risk review (non-runtime short-circuit, OWASP 2025 centralized-auth and fail-closed checks, removed-control check, public-repo/Hetzner `127.0.0.1`/Actions/cost checks, hard exclusions for noise). Writes `pr-description.md`. |
-| `pr` | `build` thread | Pushes branch, opens PR using `pr-description.md`, links the run via `subject()`, and reports tracked secret files. |
+| `pr` | `build` thread (+ fresh `build`) | Pushes branch, opens PR using `pr-description.md`, links the run via `subject()`, and reports tracked secret files. On every open PR with no tracked secrets (including when `merge: false`), waits 90s for check registration when `verify` did not run (`pr-register`), waits up to 1 hour for GitHub checks (`pr-checks`), and fixes serious PR CodeRabbit comments once in a fresh worktree (`fix-pr-comments`, running `checks-post-pr`, `pr-settle`, `pr-checks-2`, and `pr-comments-2` only when commits were added). |
 | `verify` | `test` role (PR, web UI) | Opt-in (`false` in `full.json`, default recommendation `"Not for this project"`). Runs after `pr` using `coderabbit verify pr start` / `follow` / `results` because local CLI `verify --committed` is disabled upstream. Verify runs consume paid Carrots under **Billing -> Plans & products -> CodeRabbit Agent** (separate from `coderabbit usage`'s review overage meter, and must be admin-enabled with PR testing turned on in repo Verify settings). Onboarding uses OAuth CLI login for `coderabbit verify setup start/configure/publish/status`. |
-| `merge` | Code step (+ fresh `build`) | Skipped when `merge: false`. Waits up to 1 hour for GitHub checks, fixes serious PR CodeRabbit comments once in a fresh worktree (re-checks + updates SHA), verifies live PR head SHA equals `expectedSha`, and merges atomically via GitHub REST API with `sha`. Doubts (including reported Verify bugs) ask the owner (or run independent `mergecheck` at night). Tracked secrets wait for the owner. |
+| `merge` | Code step | Skipped when `merge: false` (after `pr-checks` and `fix-pr-comments` finish). Checks passing PR status, asks once through the unified `merge-anyway` gate if doubts or unresolved PR CodeRabbit comments remain (or runs independent `mergecheck` at night), re-checks `pr-checks-3` after an override, verifies live PR head SHA equals `expectedSha`, and merges atomically via GitHub REST API with `sha`. Tracked secrets wait for the owner. |
 | `deploy` | New `build` thread | Web projects only unless `deploy: false`. Asks subdomain and public/login once per project under `pragnyalabs.com` and saves in `settings.json`. |
 | `learn` | `memory` | Runs after `pr`, `merge`, and `deploy`. Updates `~/.agents/projects/<name>/` with `Last verified: <date> (<SHA>)` stamps. (`quick.json` runs `memory` on Gemini 4 Neon.) |
 | `reflect` | Code gate + `reflect` | Balanced gate (`shouldReflectRun`): runs on `full` when `activeMinutes >= 25`, `agentSteps >= 8`, or `reworkEvents >= 2 && diffLines >= 150` (or forced via payload `"reflect": true`). `buildReflectDigest()` writes a redacted, capped (24k char) dossier deduped against `~/.agents/retro/dismissed.md`. The read-only agent writes `reflect-report.md` and sends 0 to 5 concrete proposals as a `:::question-multi` block to Plannotator Inbox over Tailscale HTTPS (no self-mutation). |
@@ -173,7 +173,7 @@ services:
 ## Repository layout and installed paths
 
 ```text
-workflow/harness.ts             main T3 Code workflow (v22)
+workflow/harness.ts             main T3 Code workflow (v23)
 workflow/limit-watchdog.ts      5-minute quota watchdog, caffeinate reconciler, and outbox delivery (v3)
 workflow/lib/guards.mjs         accessManifest, ZERO_RUN, caffeinate, outbox filter, shouldReflectRun, diff-growth, services.yaml, check detection, CodeRabbit parser (+ tests)
 workflow/lib/owner-away.mjs     quiet hours, risk-ranked decided-for-you list (+ tests)

@@ -1,5 +1,5 @@
 {
-  "description": "Full software factory (v22): explore, clarify with playback & visuals, streamlined 8-section plan, tightened plan check, mockups, approval, access gate, caffeinated isolated build (Karpathy rules + ZERO_RUN guard), cross-vendor review (dual-vendor round 1, deduped non-minor fixes, final blocking verify-only pass, Cursor full-access), owner-controlled stale check dropping, CodeRabbit, real-user QA with visual grading & targeted round 2, Security & Risk review, PR, opt-in PR-based CodeRabbit Verify, merge, deploy, post-deploy memory, and gated long-run self-reflection.",
+  "description": "Full software factory (v23): explore, clarify with playback & visuals, streamlined 8-section plan, tightened plan check, mockups, approval, access gate, caffeinated isolated build (Karpathy rules + ZERO_RUN guard), cross-vendor review (dual-vendor round 1, deduped non-minor fixes, final blocking verify-only pass, Cursor full-access), owner-controlled stale check dropping, CodeRabbit, real-user QA with visual grading & targeted round 2, Security & Risk review, PR with checks and CodeRabbit comment fixes before merge (even when merge: false), opt-in PR-based CodeRabbit Verify, unified merge gate, deploy, post-deploy memory, and gated long-run self-reflection.",
   "models": "default",
   "designIn": "html",
   "stages": {
